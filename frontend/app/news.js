@@ -1,4 +1,6 @@
-export const defaultPreferences = { topics: ['Delhi', 'Economy'], minutes: 5, level: 'Standard', time: '08:00' };
+export const defaultPreferences = {
+  topics: ['Delhi', 'Economy'], lengthMode: 'time', minutes: 5, storyCount: 5, level: 'Standard', time: '08:00',
+};
 
 export function findArticle(query, archive) {
   const words = new Set((query.toLowerCase().match(/[a-z0-9]+/g) ?? [])

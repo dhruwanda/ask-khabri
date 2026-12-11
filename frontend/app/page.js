@@ -78,10 +78,35 @@ function Composer({ onSend, options }) {
   );
 }
 
+function BriefingLimit({ label, unit, value, active, max, onChoose }) {
+  const custom = typeof value === 'string';
+  return (
+    <fieldset className="briefing-limit">
+      <legend>{label}</legend>
+      <div className="choices">
+        {[5, 10, 15].map((preset) => <button className="chip" key={preset} type="button"
+          aria-pressed={active && value === preset} onClick={() => onChoose(preset)}>
+          {preset}{unit && ` ${unit}`}
+        </button>)}
+        <input className="custom-limit" type="number" inputMode="numeric" placeholder="Custom"
+          aria-label={`Custom ${unit ? 'reading time in minutes' : 'story count'}`}
+          data-active={active && custom}
+          min={active && custom ? 1 : undefined} max={active && custom ? max : undefined}
+          step={active ? 1 : 'any'} required={active && custom} value={custom ? value : ''}
+          onChange={(event) => onChoose(event.target.value)} />
+      </div>
+    </fieldset>
+  );
+}
+
 function Preferences({ current, onSave, onCancel }) {
-  const [draft, setDraft] = useState(current ?? defaultPreferences);
+  const [draft, setDraft] = useState(() => ({
+    ...defaultPreferences, ...current,
+    level: current?.level === 'Technical' ? 'Professional' : current?.level ?? defaultPreferences.level,
+  }));
   const [expanded, setExpanded] = useState(false);
   const set = (key, value) => setDraft((old) => ({ ...old, [key]: value }));
+  const setLimit = (lengthMode, key, value) => setDraft((old) => ({ ...old, lengthMode, [key]: value }));
   const toggle = (topic) => set('topics', draft.topics.includes(topic)
     ? draft.topics.filter((item) => item !== topic) : [...draft.topics, topic]);
   const topicChip = (topic) => <button className="chip" key={topic} type="button"
@@ -90,7 +115,7 @@ function Preferences({ current, onSave, onCancel }) {
   return (
     <form className="setup" onSubmit={(event) => { event.preventDefault(); onSave(draft); }}>
       <h1>{current ? 'Briefing preferences' : 'Set up your briefing.'}</h1>
-      <p className="intro-copy">{current ? 'Update what Khabri keeps in mind.' : 'Choose what you want to hear about and how long you have to read.'}</p>
+      <p className="intro-copy">{current ? 'Update what Khabri keeps in mind.' : 'Choose your topics and how much you want to read.'}</p>
       <fieldset>
         <legend>Topics you care about</legend>
         <div className="choices">
@@ -104,20 +129,22 @@ function Preferences({ current, onSave, onCancel }) {
           {extraTopics.map(topicChip)}
         </div>
       </fieldset>
+      <div className="setup-grid briefing-limits" aria-label="Briefing length">
+        <BriefingLimit label="Reading time" unit="min" value={draft.minutes} active={draft.lengthMode === 'time'}
+          max={60} onChoose={(value) => setLimit('time', 'minutes', value)} />
+        <span className="limit-or" aria-hidden="true">or</span>
+        <BriefingLimit label="Read top stories" value={draft.storyCount} active={draft.lengthMode === 'stories'}
+          max={50} onChoose={(value) => setLimit('stories', 'storyCount', value)} />
+      </div>
       <div className="setup-grid">
-        <fieldset>
-          <legend>Reading time</legend>
-          <div className="choices">{[5, 10, 15].map((minutes) => <button className="chip" key={minutes} type="button"
-            aria-pressed={draft.minutes === minutes} onClick={() => set('minutes', minutes)}>{minutes} min</button>)}</div>
-        </fieldset>
         <div className="form-select">
           <label htmlFor="read-level">Reading level</label>
           <select id="read-level" value={draft.level} onChange={(event) => set('level', event.target.value)}>
-            {['Plain', 'Standard', 'Technical'].map((level) => <option key={level}>{level}</option>)}
+            {['Plain', 'Standard', 'Professional'].map((level) => <option key={level}>{level}</option>)}
           </select>
         </div>
         <div className="form-select">
-          <label htmlFor="delivery-time">Briefing time</label>
+          <label htmlFor="delivery-time">Schedule briefing</label>
           <input id="delivery-time" type="time" required value={draft.time} onChange={(event) => set('time', event.target.value)} />
         </div>
       </div>
@@ -180,10 +207,12 @@ export default function Home() {
     if (!restored) return;
     const controller = new AbortController();
     setArchiveError('');
+    const { topics, level, lengthMode, minutes, storyCount } = preferences ?? defaultPreferences;
+    const limit = lengthMode === 'stories' ? { story_count: Number(storyCount) } : { minutes: Number(minutes) };
     fetch('/api/archive', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...(preferences ?? defaultPreferences), following: follows }),
+      body: JSON.stringify({ topics, level, ...limit, following: follows }),
       signal: controller.signal,
     }).then(async (response) => {
       if (!response.ok) throw new Error('Couldn’t reach the archive.');
@@ -249,6 +278,14 @@ export default function Home() {
 
   const opened = catalogue.find((article) => article.slug === screen.id);
   const archiveAvailable = edition && !archiveError;
+  const storyLabel = `${brief.length} ${brief.length === 1 ? 'story' : 'stories'}`;
+  const budgetLabel = edition?.budget_minutes != null ? ` · ${edition.budget_minutes}-minute budget` : '';
+
+  function savePreferences(choices) {
+    setEdition(null);
+    setPreferences(choices);
+    openChat();
+  }
 
   return (
     <main className="stage">
@@ -271,10 +308,10 @@ export default function Home() {
                 {restored && (preferences ? (
                   <>
                     <section className="brief-card">
-                      <div className="brief-meta"><span className="kicker">TODAY</span><span className="demo-edition">Preview edition</span></div>
+                      <div className="kicker">TODAY</div>
                       <h1>{archiveAvailable ? 'Your daily brief is ready.' : archiveError ? 'Briefing unavailable.' : 'Preparing your briefing…'}</h1>
                       <p>{archiveAvailable
-                        ? `${brief.length} stories · ${preferences.topics.length} topics · ${followedUpdates.length} new ${followedUpdates.length === 1 ? 'development' : 'developments'}`
+                        ? `${storyLabel} · ${preferences.topics.length} topics · ${followedUpdates.length} new ${followedUpdates.length === 1 ? 'development' : 'developments'}`
                         : archiveError}</p>
                       <div className="brief-actions">
                         {archiveAvailable && <button className="primary" onClick={() => go('brief')}>Read today’s briefing <ArrowRight size={17} /></button>}
@@ -285,7 +322,7 @@ export default function Home() {
                     {archiveAvailable && messages.length === 0 && followedUpdates.length > 0 &&
                       <StoryRow article={followedUpdates[0].latest} onOpen={openStory} update />}
                   </>
-                ) : <Preferences onSave={setPreferences} />)}
+                ) : <Preferences onSave={savePreferences} />)}
                 <div className="messages" aria-live="polite">
                   {messages.map((message, index) => <div key={index} className="exchange">
                     <p className="user-bubble">{message.question}</p>
@@ -299,12 +336,12 @@ export default function Home() {
             )}
 
             {screen.view === 'preferences' && <Preferences current={preferences}
-              onSave={(choices) => { setPreferences(choices); openChat(); }} onCancel={openChat} />}
+              onSave={savePreferences} onCancel={openChat} />}
 
             {screen.view === 'brief' && <>
               <button className="text-button back" onClick={openChat}><ArrowLeft size={16} /> Khabri</button>
-              <p className="kicker">PREVIEW EDITION</p><h1>Today’s briefing</h1>
-              <p className="intro-copy">{brief.length} stories · {edition?.budget_minutes ?? preferences?.minutes ?? 5}-minute budget</p>
+              <h1 className="briefing-title">Today’s briefing</h1>
+              <p className="intro-copy">{storyLabel}{budgetLabel}</p>
               <div className="article-list">{brief.map((article) => <StoryRow key={article.slug} article={article} onOpen={openStory} />)}</div>
               <p className="caught-up"><CircleCheck size={17} /> You’re caught up.</p>
             </>}
@@ -323,7 +360,7 @@ export default function Home() {
             {screen.view === 'article' && opened && <>
               <button className="text-button back" onClick={() => setScreen(screen.previous)}><ArrowLeft size={16} /> Back</button>
               <p className="kicker">{opened.section} · {opened.is_mock ? 'MOCK ARCHIVE' : 'ARCHIVE'}</p>
-              <h1>{opened.headline}</h1>
+              <h1 className="article-headline">{opened.headline}</h1>
               <p className="article-body">{opened.body}</p>
               <div className="article-actions">
                 <button className="outline" onClick={() => toggleFollow(opened.story_slug)}>
