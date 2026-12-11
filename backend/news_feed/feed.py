@@ -88,6 +88,7 @@ def load_feed(
     *,
     mode: Mode = "discover",
     minutes: int | None = None,
+    story_count: int | None = None,
     previous_visit: datetime | None = None,
     preferred_tags: frozenset[str] | None = None,
     reading_level: str | None = None,
@@ -141,7 +142,7 @@ def load_feed(
             card["body"] = row["body"]
         return card
 
-    ranking = rank_cards(articles, reader, now, mode=mode, minutes=minutes)
+    ranking = rank_cards(articles, reader, now, mode=mode, minutes=minutes, story_count=story_count)
     cards = []
     for result in ranking:
         article = result.article
@@ -164,7 +165,9 @@ def load_feed(
         "mode": mode,
         "reading_level": reader.reading_level,
         "generated_at": now.astimezone(timezone.utc).isoformat(),
-        "budget_minutes": (reader.briefing_minutes if minutes is None else minutes) if mode == "briefing" else None,
+        "budget_minutes": (
+            reader.briefing_minutes if minutes is None else minutes
+        ) if mode == "briefing" and story_count is None else None,
         "candidate_count": len(rows),
         "estimated_reading_seconds": sum(card["estimated_seconds"] for card in cards),
         "cards": cards,

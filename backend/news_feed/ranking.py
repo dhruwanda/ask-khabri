@@ -1,4 +1,4 @@
-"""Order Discover cards or fit distinct stories into a timed briefing."""
+"""Order Discover cards or fit distinct stories into a briefing."""
 
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -58,16 +58,19 @@ def rank_cards(
     *,
     mode: Mode = "discover",
     minutes: int | None = None,
+    story_count: int | None = None,
 ) -> list[RankedCard]:
     """Rank up to 50 published cards. Only briefings deduplicate whole stories."""
     if mode not in ("discover", "briefing"):
         raise ValueError("Use discover or briefing")
     if minutes is not None and (mode != "briefing" or minutes <= 0):
         raise ValueError("An explicit reading budget must be positive and is for briefings only")
+    if story_count is not None and (mode != "briefing" or minutes is not None or story_count <= 0):
+        raise ValueError("Use a positive story count as the only limit for a briefing")
 
     budget_seconds = (
         60 * (reader.briefing_minutes if minutes is None else minutes)
-        if mode == "briefing" else None
+        if mode == "briefing" and story_count is None else None
     )
     recent = sorted(
         (article for article in articles if article.published_at <= now),
@@ -108,13 +111,13 @@ def rank_cards(
         -card.score, -card.article.published_at.timestamp(), card.article.slug
     ))
     ranked = [lead]
-    if budget_seconds is not None:
-        if not lead.followed_update:
+    if mode == "briefing":
+        if not lead.followed_update and story_count != 1:
             # Reserve one slot only when an unseen material update fits beside the lead.
-            space = budget_seconds - lead.estimated_seconds
+            space = None if budget_seconds is None else budget_seconds - lead.estimated_seconds
             reserved = next((card for card in remaining if card.followed_update
                              and card.article.story_slug != lead.article.story_slug
-                             and card.estimated_seconds <= space), None)
+                             and (space is None or card.estimated_seconds <= space)), None)
             if reserved is not None:
                 ranked.append(replace(reserved, reserved_follow_slot=True))
         chosen_stories = {card.article.story_slug for card in ranked}
@@ -144,7 +147,7 @@ def rank_cards(
         section_counts[next_card.article.section] += 1
 
     if budget_seconds is None:
-        return ranked
+        return ranked[:story_count]
 
     seconds_left = budget_seconds
     briefing = []
