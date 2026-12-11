@@ -33,8 +33,9 @@ _TOPIC_TAGS = {
 
 
 class ArchiveRequest(BaseModel):
-    minutes: int = Field(default=5, ge=1, le=60)
-    level: Literal["Plain", "Standard", "Technical"] = "Standard"
+    minutes: int | None = Field(default=None, ge=1, le=60)
+    story_count: int | None = Field(default=None, ge=1, le=50)
+    level: Literal["Plain", "Standard", "Professional", "Technical"] = "Standard"
     topics: list[str] | None = Field(default=None, max_length=16)
     following: dict[str, AwareDatetime | None] | None = Field(default=None, max_length=50)
     previous_visit: AwareDatetime | None = None
@@ -60,6 +61,8 @@ def database_url():
 @app.post("/api/archive")
 def archive(request: ArchiveRequest, response: Response):
     response.headers["Cache-Control"] = "private, no-store"
+    if request.minutes is not None and request.story_count is not None:
+        raise HTTPException(422, "Choose either a reading time or a story count.")
     tags = None if request.topics is None else frozenset(
         tag for topic in request.topics for tag in _TOPIC_TAGS.get(topic, ())
     )
@@ -69,9 +72,12 @@ def archive(request: ArchiveRequest, response: Response):
             "demo-web",
             mode="briefing",
             minutes=request.minutes,
+            story_count=request.story_count,
             previous_visit=request.previous_visit,
             preferred_tags=tags,
-            reading_level={"Plain": "plain", "Standard": "normal", "Technical": "complex"}[request.level],
+            reading_level={
+                "Plain": "plain", "Standard": "normal", "Professional": "complex", "Technical": "complex",
+            }[request.level],
             followed_stories=request.following,
             include_catalogue=True,
         )
