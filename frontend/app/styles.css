@@ -131,13 +131,13 @@ details p { color: var(--muted); padding-top: 7px; }
 .setup > fieldset, .setup-grid { margin-top: 11px; }
 .setup-grid { display: flex; align-items: end; flex-wrap: wrap; gap: 8px 14px; }
 .setup-controls { column-gap: 10px; }
-.setup-schedule { display: flex; align-items: end; gap: 6px; }
-.setup-schedule .setup-submit {
+.setup-form-actions { display: flex; flex: 0 0 auto; gap: 6px; margin-left: auto; }
+.setup-form-actions .setup-icon {
   display: grid; place-items: center; width: 30px; height: 30px; padding: 0;
-  color: var(--accent); background: var(--accent-wash); border-color: #e6bcb0;
+  color: var(--accent);
 }
-.setup-schedule .setup-submit:hover { background: var(--accent); color: white; }
-.setup-cancel { min-height: 30px; }
+.setup-form-actions .setup-submit { background: var(--accent-wash); border-color: #e6bcb0; }
+.setup-form-actions .setup-submit:hover { background: var(--accent); color: white; }
 .briefing-limits { display: grid; grid-template-columns: auto auto minmax(0, 1fr); justify-items: start; }
 .limit-or { color: var(--muted); padding-bottom: 5px; font-size: 12px; }
 .choices { display: flex; flex-wrap: wrap; gap: 5px; }

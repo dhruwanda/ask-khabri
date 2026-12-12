@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft, ArrowRight, ArrowUp, Bookmark, Bot, ChevronDown, CircleCheck, CirclePlay,
-  Compass, House, LayoutGrid, Plus, ShieldCheck, SlidersHorizontal, UserRound,
+  Compass, House, LayoutGrid, Plus, ShieldCheck, SlidersHorizontal, UserRound, X,
 } from 'lucide-react';
 import { defaultPreferences, findArticle } from './news';
 import { api, Session } from './session';
@@ -148,17 +148,20 @@ function Preferences({ current, onSave, onCancel, saving, error }) {
             {['Plain', 'Standard', 'Professional'].map((level) => <option key={level}>{level}</option>)}
           </select>
         </div>
-        <div className="setup-schedule">
-          <div className="form-select">
-            <label htmlFor="delivery-time">Schedule briefing</label>
-            <input id="delivery-time" type="time" required value={draft.time} onChange={(event) => set('time', event.target.value)} />
-          </div>
-          <button className="compact-action setup-submit" type="submit" disabled={saving}
+        <div className="form-select">
+          <label htmlFor="delivery-time">Schedule briefing</label>
+          <input id="delivery-time" type="time" required value={draft.time} onChange={(event) => set('time', event.target.value)} />
+        </div>
+        <div className="setup-form-actions">
+          <button className="compact-action setup-icon setup-submit" type="submit" disabled={saving}
             aria-label={submitLabel} title={submitLabel}>
             <ArrowRight size={16} aria-hidden="true" />
           </button>
+          {current && <button className="compact-action setup-icon" type="button" onClick={onCancel} disabled={saving}
+            aria-label="Cancel" title="Cancel">
+            <X size={16} aria-hidden="true" />
+          </button>}
         </div>
-        {current && <button className="text-button setup-cancel" type="button" onClick={onCancel} disabled={saving}>Cancel</button>}
       </div>
       {error && <p className="action-error" role="alert">{error}</p>}
     </form>
