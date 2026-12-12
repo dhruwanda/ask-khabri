@@ -1,0 +1,267 @@
+"""Run against a disposable database with the two ie_mock installers applied."""
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+import psycopg
+
+from main import app
+from gateway import TestGateway, answer, calls
+from news_search import ArchiveSearch, search_archive
+
+TEST_DB = os.getenv("KHABRI_TEST_DATABASE_URL")
+BASE = {"topics": ["Civic"], "level": "Plain", "time": "07:15", "minutes": 7, "story_count": 3}
+
+
+def plan(text, terms, kind="factual claim"):
+    return calls(("ClaimPlan", {"claims": [{"text": text, "kind": kind}], "terms": terms}))
+
+
+def assess(verdict, explanation, ids):
+    return calls(("Assessment", {"findings": [
+        {"claim_number": 1, "verdict": verdict, "explanation": explanation, "citations": ids}]}))
+
+
+@unittest.skipUnless(TEST_DB, "Set KHABRI_TEST_DATABASE_URL to a disposable mock database.")
+class ReaderAgentTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.gateway = TestGateway()
+        cls.env = patch.dict(os.environ, DATABASE_URL=TEST_DB, KHABRI_LLM_BASE_URL=cls.gateway.url,
+                             KHABRI_LLM_API_KEY="test", KHABRI_CHAT_MODEL="simple-router",
+                             KHABRI_EXTRACT_MODEL="cheap-extractor", KHABRI_VERIFY_MODEL="evidence-model")
+        cls.env.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.env.stop()
+        cls.gateway.close()
+
+    def setUp(self):
+        self.gateway.queue.clear()
+        self.gateway.requests.clear()
+        self.accounts = []
+        self.reader, self.name = self.signup()
+
+    def tearDown(self):
+        with psycopg.connect(TEST_DB) as conn:
+            # The archive has foreign keys on follows and tags as well as reader accounts.
+            for table in ("story_follows", "reader_tags", "readers"):
+                conn.execute(f"DELETE FROM ie_mock.{table} WHERE reader_id=ANY(%s)", (self.accounts,))
+
+    def signup(self):
+        client = TestClient(app)
+        name = "test_" + uuid4().hex[:12]
+        self.accounts.append(name)
+        response = client.post("/api/session", json={"signup": True, "username": name, "password": "sample-pass"})
+        self.assertEqual(response.status_code, 200)
+        return client, name
+
+    def chat(self, message, *responses, client=None, **fields):
+        self.gateway.queue.extend(responses)
+        response = (client or self.reader).post("/api/chat", json={"message": message, **fields})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(self.gateway.queue, "The turn ended before the expected tool rounds.")
+        return response.json()
+
+    def edition(self, client=None):
+        return (client or self.reader).post("/api/archive", json={"personal": True}).json()
+
+    def test_one_off_then_standing_and_isolated(self):
+        self.assertEqual(self.reader.put("/api/profile", json=BASE).status_code, 204)
+        baseline = self.edition()
+        self.assertEqual(len(baseline["cards"]), 3)
+        self.assertFalse(self.gateway.requests)
+        once = self.chat("Five stories today", calls(("get_briefing", {"story_count": 5})), answer())
+        self.assertEqual(len(once["results"][0]["cards"]), 5)
+        self.assertEqual(len(self.edition()["cards"]), 3)
+
+        saved = self.chat("From now on give me five stories, add Transport and follow the Nayanpur air quality story.",
+                          calls(("update_preferences", {"story_count": 5, "add_topics": ["Transport"]}),
+                                ("search_archive", {"terms": ["air quality"]})),
+                          calls(("follow_story", {"story_slug": "air-quality"})), answer())
+        self.assertEqual(saved["results"][0]["preferences"]["time"], BASE["time"])
+        self.assertEqual(set(saved["results"][0]["preferences"]["topics"]), {"Civic", "Transport"})
+        self.assertEqual(saved["results"][2]["status"], "following")
+        self.reader.delete("/api/session")
+        self.reader.post("/api/session", json={"username": self.name, "password": "sample-pass"})
+        profile = self.reader.get("/api/session").json()["preferences"]
+        self.assertEqual((profile["storyCount"], profile["minutes"], profile["level"]), (5, 7, "Plain"))
+        current = self.edition()
+        self.assertEqual(len(current["cards"]), 5)
+        self.assertEqual(current["cards"][0]["slug"], baseline["cards"][0]["slug"])
+        self.assertIn("air-quality", current["following"])
+        self.assertEqual(len({c["story_slug"] for c in current["cards"]}), 5)
+        other, _ = self.signup()
+        self.assertIsNone(other.get("/api/session").json()["preferences"])
+        self.assertFalse(self.edition(other)["following"])
+        self.assertEqual(other.post("/api/chat", headers={"X-Khabri-Profile": self.name},
+                                    json={"message": "My news"}).status_code, 409)
+        self.assertEqual(len(self.gateway.requests), 5)
+        self.assertEqual(len(self.gateway.requests[0]["tools"]), 6)
+
+    def test_clarification_and_context_cannot_cross_accounts(self):
+        ambiguous = self.chat("Follow the Nayanpur story", calls(("search_archive", {"terms": ["Nayanpur"]})),
+                              calls(("follow_story", {"story_slug": "air-quality"})))
+        choices = ambiguous["results"][-1]["choices"]
+        self.assertGreater(len(choices), 1)
+        self.assertFalse(self.edition()["following"])
+        slug = next(iter(choices))
+        other, _ = self.signup()
+        self.chat("The first one", calls(("follow_story", {"story_slug": slug})), answer("Which story?"),
+                  context=ambiguous["context"], client=other)
+        self.assertFalse(self.edition(other)["following"])
+        self.chat("The first one", calls(("follow_story", {"story_slug": slug})), answer(),
+                  context=ambiguous["context"])
+        self.assertIn(slug, self.edition()["following"])
+
+    def test_material_update_after_follow_and_seen_cursor(self):
+        self.reader.put("/api/profile", json={**BASE, "story_count": 5})
+        self.chat("Follow this story", calls(("follow_story", {"story_slug": "air-quality"})), answer(),
+                  open_article="air-wind")
+        cutoff = self.edition()["following"]["air-quality"]
+        slug = "air-update-" + uuid4().hex[:12]
+        source = slug + "-notice"
+        demo = Path(__file__).resolve().parents[2] / "demo/publish_air_update.sql"
+        with psycopg.connect(TEST_DB) as conn:
+            conn.execute(demo.read_text().replace("air-traffic-counter", slug).replace("air-counter-notice", source))
+        try:
+            edition = self.edition()
+            update = next(c for c in edition["cards"] if c["slug"] == slug)
+            self.assertTrue(update["ranking"]["reserved_follow_slot"])
+            self.assertTrue(update["ranking"]["followed_update"])
+            changed = self.chat("What changed here?", calls(("what_changed", {"story_slug": "air-quality"})),
+                                answer(), open_article="air-wind")["results"][0]
+            self.assertEqual([a["slug"] for a in changed["articles"]], [slug])
+            self.assertEqual(changed["passages"][0]["citation_id"], slug + "#1")
+            direct = self.reader.post("/api/changes", json={"story_slug": "air-quality"})
+            self.assertEqual(direct.json()["articles"], changed["articles"])
+            self.assertEqual(self.edition()["following"]["air-quality"], cutoff)
+            self.reader.post("/api/follows", json={"action": "seen", "story_slug": "air-quality", "article_slug": slug})
+            self.assertFalse(self.reader.post("/api/changes", json={"story_slug": "air-quality"}).json()["articles"])
+            seen = self.edition()
+            self.assertEqual(seen["following"]["air-quality"], update["published_at"])
+            self.assertFalse(any(c["ranking"]["followed_update"] for c in seen["cards"]))
+            self.reader.post("/api/follows", json={"action": "follow", "story_slug": "air-quality"})
+            self.assertEqual(self.edition()["following"], seen["following"])
+        finally:
+            with psycopg.connect(TEST_DB) as conn:
+                conn.execute("DELETE FROM ie_mock.articles WHERE slug=%s", (slug,))
+                conn.execute("DELETE FROM ie_mock.sources WHERE slug=ANY(%s)", ([source, slug+"-report"],))
+
+    def test_claim_button_two_propositions_and_cached_comparison(self):
+        claim = "The Ring Road index fell because traffic restrictions worked."
+        claims = [{"text": "The index fell.", "kind": "measured result"},
+                  {"text": "Restrictions caused the fall.", "kind": "inference"}]
+        findings = [
+            {"claim_number": 1, "verdict": "supported", "explanation": "The noon index fell from 278 to 172.",
+             "citations": ["air-wind#1"]},
+            {"claim_number": 2, "verdict": "unresolved", "explanation": "The weather and restrictions also coincided.",
+             "citations": ["air-wind#2", "air-wind#3"]},
+        ]
+        self.gateway.queue.extend([calls(("ClaimPlan", {"claims": claims, "terms": ["Ring Road"]})),
+                                   calls(("Assessment", {"findings": findings}))])
+        result = self.reader.post("/api/check-claim", json={"text": claim}).json()
+        self.assertEqual([f["verdict"] for f in result["findings"]], ["supported", "unresolved"])
+        self.assertEqual([m["model"] for m in result["trace"]["models"]], ["cheap-extractor", "evidence-model"])
+        citation = self.reader.get("/api/passage", params={"article_slug": "air-wind", "position": 1}).json()
+        self.assertEqual(citation["source_slug"], "air-log-08")
+        again = self.reader.post("/api/check-claim", json={"text": claim}).json()
+        self.assertEqual(again["trace"]["model_calls"], 0)
+        self.assertEqual(again["trace"]["cache_hits"], 2)
+
+    def test_claim_agent_refines_once_and_honours_booking_date(self):
+        claim = "Is catering compulsory on a new R10 booking on 11 December?"
+        result = self.chat(claim, calls(("check_claim", {"text": claim})),
+                           plan(claim, ["compulsory catering"]),
+                           calls(("Assessment", {"next_terms": ["R10", "meal opt-out"]})),
+                           assess("contradicted", "New R10 bookings from 10 December can decline lunch.", ["meals-reversal#1"]))
+        self.assertEqual(result["trace"]["model_calls"], 4)
+        self.assertEqual([e["name"] for e in result["trace"]["tools"]].count("search_archive"), 2)
+        self.assertEqual(result["results"][0]["findings"][0]["sources"], ["meal-restoration"])
+        before = search_archive(TEST_DB, ArchiveSearch(terms=["R10", "catering"], as_of="2026-12-09T23:59:59+05:30"))
+        self.assertEqual({p["article_slug"] for p in before["passages"]}, {"meals-bundled"})
+
+    def test_shared_register_counts_once_and_invalid_citations_abstain(self):
+        claim = "Central Ward was allocated 12 crore."
+        self.gateway.queue.extend([plan(claim, ["allocation sheet", "funding chart"]),
+            assess("supported", "Both reports use the same civic register.", ["funds-chart#1", "funds-investigation#1"])])
+        first = self.reader.post("/api/check-claim", json={"text": claim}).json()
+        self.assertEqual(first["findings"][0]["sources"], ["funds-register"])
+        claim = "An orbital hospital opened in orbit."
+        self.gateway.queue.extend([plan(claim, ["orbital hospital"]),
+                                   assess("supported", "Invented finding", ["invented#99"])])
+        result = self.reader.post("/api/check-claim", json={"text": claim}).json()
+        self.assertEqual(result["findings"][0]["verdict"], "unresolved")
+        self.assertFalse(result["passages"])
+
+    def test_guest_prefs_and_follows_stay_in_browser(self):
+        guest = TestClient(app)
+        before = guest.get("/api/session?guest=true").json()
+        result = self.chat("From now on five stories and follow this", calls(
+            ("update_preferences", {"story_count": 5}), ("follow_story", {"story_slug": "air-quality"})),
+            answer(), open_article="air-wind", guest={"following": {}}, client=guest)
+        self.assertEqual(result["results"][0]["preferences"]["storyCount"], 5)
+        self.assertIn("air-quality", result["results"][1]["following"])
+        self.assertEqual(guest.get("/api/session?guest=true").json(), before)
+        self.assertEqual(guest.post("/api/chat", json={"message": "My news"}).status_code, 401)
+
+    def test_duplicate_writes_and_untrusted_model_parameters(self):
+        r = self.chat("Add Transport", calls(("update_preferences", {"add_topics": ["Transport"]})),
+                      calls(("update_preferences", {"add_topics": ["Transport"]})))
+        self.assertEqual(len(r["results"]), 1)
+        self.assertEqual(r["trace"]["model_calls"], 2)
+        invalid = self.chat("Change my count", calls(("update_preferences", {"story_count": 2, "reader_id": "demo-web"})),
+                            answer())
+        self.assertEqual(invalid["results"][0]["status"], "invalid")
+        self.assertEqual(self.reader.get("/api/session").json()["preferences"]["lengthMode"], "time")
+
+    def test_parallel_partial_edits_and_failed_model_after_save(self):
+        from accounts import get_signed_in_profile, SESSION_COOKIE
+        from reader_actions import PreferenceChanges, ReaderActions
+
+        profile = get_signed_in_profile(TEST_DB, self.reader.cookies.get(SESSION_COOKIE))
+        def save(changes):
+            ReaderActions(TEST_DB, profile).update_preferences(PreferenceChanges(**changes))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(save, [{"story_count": 4}, {"add_topics": ["Transport"]}]))
+        prefs = self.reader.get("/api/session").json()["preferences"]
+        self.assertEqual((prefs["storyCount"], prefs["topics"]), (4, ["Transport"]))
+        # An empty test-gateway queue models a provider failure on the second call.
+        result = self.chat("Add Science", calls(("update_preferences", {"add_topics": ["Science"]})))
+        self.assertEqual(result["results"][0]["preferences"]["topics"], ["Transport", "Science"])
+        self.assertIn("endpoint", result["reply"])
+        self.assertEqual(self.reader.get("/api/session").json()["preferences"]["topics"], ["Transport", "Science"])
+
+    def test_new_evidence_requires_a_new_comparison(self):
+        slug = "air-update-" + uuid4().hex[:12]
+        source = slug + "-notice"
+        demo = Path(__file__).resolve().parents[2] / "demo/publish_air_update.sql"
+        claim = "A new instrument will measure traffic at Ring Road."
+        args = {"text": claim}
+        self.gateway.queue.extend([plan(claim, ["traffic counter"]), assess("unresolved", "Insufficient evidence.", [])])
+        before = self.reader.post("/api/check-claim", json=args).json()
+        self.assertEqual(before["findings"][0]["verdict"], "unresolved")
+        with psycopg.connect(TEST_DB) as conn:
+            conn.execute(demo.read_text().replace("air-traffic-counter", slug).replace("air-counter-notice", source))
+        try:
+            self.gateway.queue.append(assess("supported", "The notice approves the counter. Counts are pending.", [slug+"#1"]))
+            after = self.reader.post("/api/check-claim", json=args).json()
+            self.assertEqual(after["findings"][0]["verdict"], "supported")
+            self.assertEqual([m["purpose"] for m in after["trace"]["models"]], ["verify"])
+        finally:
+            with psycopg.connect(TEST_DB) as conn:
+                conn.execute("DELETE FROM ie_mock.articles WHERE slug=%s", (slug,))
+                conn.execute("DELETE FROM ie_mock.sources WHERE slug=ANY(%s)", ([source, slug+"-report"],))
+
+    def test_endpoint_offline_does_not_affect_standard_edition(self):
+        with patch.dict(os.environ, KHABRI_LLM_BASE_URL=""):
+            self.assertEqual(self.reader.post("/api/chat", json={"message": "My briefing"}).status_code, 503)
+            self.assertEqual(self.reader.post("/api/archive", json={"personal": True}).status_code, 200)
+        self.assertFalse(self.gateway.requests)
+
