@@ -5,8 +5,9 @@ import {
   ArrowLeft, ArrowRight, ArrowUp, Bookmark, Bot, ChevronDown, CircleCheck, CirclePlay,
   Compass, House, LayoutGrid, Plus, ShieldCheck, SlidersHorizontal, UserRound, X,
 } from 'lucide-react';
-import { defaultPreferences, findArticle } from './news';
+import { defaultPreferences } from './news';
 import { api, Session } from './session';
+import { CitedReply, reportDate, ToolResult, ToolTrace } from './agent-results';
 
 const tabs = [
   ['Home', House], ['Media', CirclePlay], ['Discover', Compass], ['Sections', LayoutGrid],
@@ -15,6 +16,16 @@ const primaryTopics = ['India', 'Delhi', 'Economy', 'Civic', 'Sport', 'Science']
 const extraTopics = ['World', 'Politics', 'Technology', 'Health', 'Climate', 'Education', 'Culture', 'Business', 'Law', 'Transport'];
 const localKey = 'ask-khabri-preview-v1';
 const briefingPresets = [5, 10, 15];
+
+function guestState(guest, customized, settings, following) {
+  if (!guest) return null;
+  const preferences = customized && settings ? {
+    topics: settings.topics, level: settings.level, time: settings.time,
+    minutes: Number(settings.minutes) || defaultPreferences.minutes,
+    story_count: settings.lengthMode === 'stories' ? Number(settings.storyCount) : null,
+  } : null;
+  return { preferences, following };
+}
 
 function ComposerSuggestion({ options, paused, onSelect }) {
   const [frame, setFrame] = useState({ index: 0, length: 0, deleting: false });
@@ -53,7 +64,7 @@ function ComposerSuggestion({ options, paused, onSelect }) {
   );
 }
 
-function Composer({ onSend, options, hidden }) {
+function Composer({ onSend, options, hidden, busy }) {
   const [draft, setDraft] = useState('');
   const [focused, setFocused] = useState(false);
   const input = useRef(null);
@@ -61,7 +72,7 @@ function Composer({ onSend, options, hidden }) {
   function submit(event) {
     event.preventDefault();
     const question = draft.trim();
-    if (!question) return;
+    if (!question || busy) return;
     onSend(question);
     setDraft('');
   }
@@ -70,13 +81,13 @@ function Composer({ onSend, options, hidden }) {
     <form className="composer" onSubmit={submit} hidden={hidden}>
       <div className="composer-body">
         <label className="sr-only" htmlFor="ask-khabri-input">Ask a question</label>
-        <input id="ask-khabri-input" ref={input} value={draft} onChange={(event) => setDraft(event.target.value)}
+        <input id="ask-khabri-input" maxLength={3200} ref={input} value={draft} onChange={(event) => setDraft(event.target.value)}
           onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} autoComplete="off"
           placeholder="Ask me anything" />
         <ComposerSuggestion key={JSON.stringify(options)} options={options}
           paused={hidden || focused || Boolean(draft)}
           onSelect={(question) => { setDraft(question); input.current?.focus(); }} />
-        <button className="send" type="submit" aria-label="Send question" disabled={!draft.trim()}><ArrowUp size={18} /></button>
+        <button className="send" type="submit" aria-label="Send question" disabled={busy || !draft.trim()}><ArrowUp size={18} /></button>
       </div>
     </form>
   );
@@ -168,7 +179,7 @@ function Preferences({ current, onSave, onCancel, saving, error }) {
   );
 }
 
-function StoryRow({ article, onOpen, update = false }) {
+function StoryRow({ article, onOpen, update = Boolean(article.ranking?.followed_update) }) {
   return (
     <button className="story-row" onClick={() => onOpen(article.slug, update)}>
       <span className="story-row-copy">
@@ -203,8 +214,17 @@ function NewsApp({ profile, leave, signup }) {
   const [screen, setScreen] = useState({ view: 'chat' });
   const [messages, setMessages] = useState([]);
   const [claim, setClaim] = useState('');
-  const [fileName, setFileName] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
+  const [checkBusy, setCheckBusy] = useState(false);
+  const conversation = useRef(null);
+  const pendingChat = useRef(null);
+  const pendingCheck = useRef(null);
+  useEffect(() => () => {
+    pendingChat.current?.abort();
+    pendingCheck.current?.abort();
+  }, []);
   const [check, setCheck] = useState(null);
+  const [changes, setChanges] = useState(null);
   const region = useRef(null);
 
   useEffect(() => {
@@ -259,6 +279,18 @@ function NewsApp({ profile, leave, signup }) {
     return () => controller.abort();
   }, [guest, guestCustomized, leave, profile.username, restored, preferences, follows, refresh]);
 
+  useEffect(() => {
+    if (screen.view !== 'changes') return;
+    const controller = new AbortController();
+    setChanges(null);
+    api('changes', { method: 'POST', signal: controller.signal, username: guest ? undefined : profile.username,
+      body: { story_slug: screen.slug, guest: guestState(guest, guestCustomized, preferences, follows) },
+    }).then(setChanges).catch(error => {
+      if (error.name !== 'AbortError') setChanges({ text: error.message });
+    });
+    return () => controller.abort();
+  }, [screen, guest, guestCustomized, preferences, follows, profile.username, edition]);
+
   const catalogue = edition?.archive ?? [];
   const brief = edition?.cards ?? [];
   const following = follows ?? edition?.following ?? {};
@@ -288,9 +320,19 @@ function NewsApp({ profile, leave, signup }) {
     setScreen({ view, ...extra });
   };
   const openChat = () => go('chat');
-  const openStory = (id, update = false) => {
-    const article = catalogue.find((item) => item.slug === id);
-    go('article', { id, update, previous: screen });
+  const openStory = async (id, update = false, evidence = null) => {
+    let article = catalogue.find((item) => item.slug === id);
+    if (!article) {
+      // A new report can appear after the reader opened today's edition.
+      try {
+        const level = preferences?.level ?? 'Standard';
+        article = await api('article?' + new URLSearchParams({ slug: id, level }));
+      } catch (error) {
+        go('article', { id, evidence, previous: screen, problem: error.message });
+        return;
+      }
+    }
+    go('article', { id, article, update, evidence, previous: screen });
     if (article && ['update', 'correction'].includes(article.role) && Object.hasOwn(following, article.story_slug)) {
       const seen = Math.max(Date.parse(article.published_at), Date.parse(following[article.story_slug]) || 0);
       if (!following[article.story_slug] || seen > Date.parse(following[article.story_slug])) {
@@ -336,26 +378,83 @@ function NewsApp({ profile, leave, signup }) {
     }
   }
 
-  function send(question) {
-    const article = findArticle(question, catalogue);
-    setMessages((old) => [...old, { question, article }]);
+  function openEvidence(passage) {
+    openStory(passage.article_slug, false, passage);
+  }
+
+  async function showAnswerSource(id) {
+    const [slug, position] = id.split('#');
+    try {
+      const passage = await api('passage?' + new URLSearchParams({ article_slug: slug, position }));
+      openEvidence(passage);
+    } catch (error) {
+      setActionError(error.message);
+    }
+  }
+
+  async function send(question) {
+    if (pendingChat.current) return;
+    const controller = new AbortController();
+    pendingChat.current = controller;
+    setChatBusy(true);
+    const openArticle = screen.view === 'article' ? screen.id : null;
     if (screen.view !== 'chat') openChat();
+    setMessages(old => [...old, { question, pending: true }]);
+    function finish(message) {
+      setMessages(old => [...old.slice(0, -1), { question, ...message }]);
+    }
+    try {
+      const answer = await api('chat', { method: 'POST', signal: controller.signal,
+        username: guest ? undefined : profile.username,
+        body: { message: question, open_article: openArticle, context: conversation.current,
+          guest: guestState(guest, guestCustomized, preferences, follows) } });
+      conversation.current = answer.context;
+      for (const result of answer.results) {
+        if (result.preferences) {
+          if (guest) setGuestCustomized(true);
+          setPreferences(result.preferences);
+        }
+        if (guest && result.following) setFollows(result.following);
+      }
+      if (answer.results.some(r => r.refresh)) setRefresh(n => n + 1);
+      finish(answer);
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        finish({ reply: error.message });
+        if (error.status === 401) await handleActionError(error);
+      }
+    } finally {
+      pendingChat.current = null;
+      setChatBusy(false);
+    }
   }
 
-  function submitClaim(event) {
+  async function submitClaim(event) {
     event.preventDefault();
-    if (!claim.trim() && !fileName) return;
-    const article = findArticle(claim, catalogue);
-    setCheck({
-      label: article ? 'Related reporting' : 'No matching report',
-      detail: article
-        ? 'This preview found a related article in the mock archive. A claim verdict still requires an evidence comparison.'
-        : 'Try a claim about one of the archive’s stories. External links and screenshots are not analysed in this preview.',
-      article,
-    });
+    if (!claim.trim() || pendingCheck.current) return;
+    const controller = new AbortController();
+    pendingCheck.current = controller;
+    setCheckBusy(true);
+    setCheck(null);
+    try {
+      setCheck(await api('check-claim', { method: 'POST', signal: controller.signal,
+        username: guest ? undefined : profile.username, body: { text: claim.trim(), guest } }));
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        setCheck({ text: error.message });
+        if (error.status === 401) await handleActionError(error);
+      }
+    } finally {
+      pendingCheck.current = null;
+      setCheckBusy(false);
+    }
   }
 
-  const opened = catalogue.find((article) => article.slug === screen.id);
+  const opened = screen.article ?? catalogue.find((article) => article.slug === screen.id) ?? (screen.evidence ? {
+    slug: screen.evidence.article_slug, story_slug: screen.evidence.story_slug,
+    headline: screen.evidence.headline, published_at: screen.evidence.published_at,
+    section: 'Reporting', is_mock: true, questions: [],
+  } : null);
   const archiveAvailable = edition && !archiveError;
   const storyLabel = `${brief.length} ${brief.length === 1 ? 'story' : 'stories'}`;
   const budgetLabel = edition?.budget_minutes != null ? ` · ${edition.budget_minutes}-minute budget` : '';
@@ -411,7 +510,7 @@ function NewsApp({ profile, leave, signup }) {
             {screen.view === 'chat' && (
               <>
                 <div className="chat-header">
-                  <div className="agent-label"><span className="agent-avatar"><Bot size={15} /></span><span>Khabri</span></div>
+                  <div className="agent-label"><span className="agent-avatar"><Bot size={15} /></span><span>Khabri · Mock archive</span></div>
                   <button className="following text-button" onClick={() => go('following')}><Bookmark size={13} /> Following</button>
                 </div>
                 {restored && (preferences ? (
@@ -441,8 +540,11 @@ function NewsApp({ profile, leave, signup }) {
                   {messages.map((message, index) => <div key={index} className="exchange">
                     <p className="user-bubble">{message.question}</p>
                     <div className="reply-bubble">
-                      <p>{message.article?.summary ?? 'I couldn’t find a matching piece in the sample archive. Try asking about Delhi air quality, ward budgets or home loan rates.'}</p>
-                      {message.article && <button className="text-button" onClick={() => openStory(message.article.slug)}>Read sample article <ArrowRight size={14} /></button>}
+                      {message.pending && <p role="status">Looking into that…</p>}
+                      {message.reply && <CitedReply message={message} onOpen={openEvidence} />}
+                      {message.results?.map((result, i) => <ToolResult key={i} result={result}
+                        onOpen={openStory} onEvidence={openEvidence} />)}
+                      <ToolTrace trace={message.trace} />
                     </div>
                   </div>)}
                 </div>
@@ -495,15 +597,37 @@ function NewsApp({ profile, leave, signup }) {
               {followedStories.length ? followedStories.map(({ slug, reports, latest }) =>
                 <section className="follow-item" key={slug}>
                   <h2>{reports[0]?.story_title ?? slug}</h2>
+                  <button className="text-button" onClick={() => go('changes', { slug, previous: screen })}>What changed?</button>
                   {(latest || reports[0]) && <StoryRow article={latest || reports[0]} onOpen={openStory} update={Boolean(latest)} />}
                 </section>
               ) : <p className="intro-copy">Follow a story from its article to see what changes here.</p>}
+            </>}
+
+            {screen.view === 'changes' && <>
+              <button className="text-button back" onClick={() => setScreen(screen.previous)}><ArrowLeft size={16} /> Following</button>
+              <h1>{catalogue.find(a => a.story_slug === screen.slug)?.story_title ?? screen.slug}</h1>
+              {changes ? <ToolResult result={{ ...changes, tool: 'what_changed' }} onOpen={openStory} onEvidence={openEvidence} />
+                : <p role="status">Loading developments…</p>}
+            </>}
+
+            {screen.view === 'article' && !opened && <>
+              <button className="text-button back" onClick={() => setScreen(screen.previous)}><ArrowLeft size={16} /> Back</button>
+              <p role="alert">{screen.problem ?? 'This report is unavailable.'}</p>
             </>}
 
             {screen.view === 'article' && opened && <>
               <button className="text-button back" onClick={() => setScreen(screen.previous)}><ArrowLeft size={16} /> Back</button>
               <p className="kicker">{opened.section} · {opened.is_mock ? 'MOCK ARCHIVE' : 'ARCHIVE'}</p>
               <h1 className="article-headline">{opened.headline}</h1>
+              <small>Published {reportDate(opened.published_at)}</small>
+              {screen.evidence && <aside className="cited-passage" aria-label="Supporting passage">
+                <h2>Passage {screen.evidence.position}</h2>
+                <blockquote>{screen.evidence.passage}</blockquote>
+                <p>{screen.evidence.source_label} · {screen.evidence.source_type}</p>
+                <small>Source available {reportDate(screen.evidence.source_public_at)}</small>
+                <small>Reported event date {screen.evidence.event_on}</small>
+                {screen.evidence.revised_at && <small>Article revised {reportDate(screen.evidence.revised_at)}</small>}
+              </aside>}
               <p className="article-body">{opened.body}</p>
               <div className="article-actions">
                 <button className="outline" onClick={() => toggleFollow(opened.story_slug)} disabled={followBusy}>
@@ -514,6 +638,7 @@ function NewsApp({ profile, leave, signup }) {
               <h2 className="questions-title">Three questions to ask</h2>
               {opened.questions.map(({ question, answer, evidence_id }) => <details key={evidence_id + question}>
                 <summary>{question}<ChevronDown size={16} /></summary><p>{answer}</p>
+                <button className="text-button" onClick={() => showAnswerSource(evidence_id)}>Open supporting passage</button>
               </details>)}
             </>}
 
@@ -523,22 +648,23 @@ function NewsApp({ profile, leave, signup }) {
               <p className="intro-copy">Bring something you’ve seen and compare it with the available reporting.</p>
               <form className="check-form" onSubmit={submitClaim}>
                 <label className="sr-only" htmlFor="claim">Claim or link</label>
-                <textarea id="claim" value={claim} onChange={(event) => setClaim(event.target.value)} placeholder="Paste a claim or link…" rows={4} />
-                <label className="upload text-button"><Plus size={16} /> {fileName || 'Add screenshot'}
-                  <input type="file" accept="image/*" onChange={(event) => setFileName(event.target.files[0]?.name ?? '')} />
-                </label>
-                <button className="primary" type="submit" disabled={!claim.trim() && !fileName}>Check against sample archive</button>
+                <textarea id="claim" maxLength={3200} value={claim} onChange={(event) => setClaim(event.target.value)}
+                  placeholder="Paste a claim, excerpt or transcript…" rows={4} />
+                <small>Paste up to three claims. For a screenshot or social post, include the relevant words.</small>
+                <button className="primary" type="submit" disabled={checkBusy || !claim.trim()}>
+                  {checkBusy ? 'Checking the reporting…' : 'Check against sample archive'}
+                </button>
               </form>
-              {check && <section className="check-result" aria-live="polite"><h2>{check.label}</h2>
-                <p>{check.detail}</p>
-                {check.article && <button className="text-button" onClick={() => openStory(check.article.slug)}>Open sample article <ArrowRight size={14} /></button>}
+              {check && <section className="check-result" aria-live="polite">
+                <ToolResult result={check} onOpen={openStory} onEvidence={openEvidence} />
+                <ToolTrace trace={check.trace} />
               </section>}
             </>}
 
           </div>
         </div>
 
-        <Composer onSend={send} options={orderedSuggestions} hidden={screen.view === 'check'} />
+        <Composer busy={chatBusy} onSend={send} options={orderedSuggestions} hidden={screen.view === 'check'} />
         <nav className="bottom-tabs" aria-label="Main navigation">
           {tabs.map(([label, Icon]) => <button className="tab" key={label} type="button" disabled>
             <Icon size={19} strokeWidth={1.8} /><span>{label}</span>

@@ -255,3 +255,14 @@ details p { color: var(--muted); padding-top: 7px; }
 @media (prefers-reduced-motion: reduce) {
   .cursor { animation: none; }
 }
+
+.tool-result small, .sources small, .result-story small, .cited-passage small { display: block; font-size: .77rem; }
+.tool-result p, .sources p { margin: .4rem 0; white-space: pre-line; }
+.result-story, .finding, .cited-passage { margin: .75rem 0; }
+.result-story .text-button, .source-link { text-align: left; }
+.source-link { display: block; margin: .5rem 0; }
+.sources { margin-top: .6rem; font-size: .85rem; }
+.sources summary { cursor: pointer; }
+.cited-passage { padding: .8rem 1rem; border-left: 3px solid currentColor; }
+.cited-passage h2, .finding h3 { font-size: 1rem; }
+.cited-passage blockquote { margin: .5rem 0; }
