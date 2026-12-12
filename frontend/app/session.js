@@ -87,8 +87,11 @@ export function Session({ children }) {
   return (
     <main className="stage">
       <section className="app-frame" aria-label="ask Khabri">
-        <header className="app-header"><span className="wordmark"><em>ask</em> Khabri</span></header>
-        <div className="scroll-region">
+        <header className="app-header landing-header">
+          <span className="wordmark"><em>ask</em> Khabri</span>
+          <p className="landing-tagline">Your personal AI news agent for contextual, personalised and credible news consumption and evidence backed fact-checking.</p>
+        </header>
+        <div className="scroll-region auth-region">
           <div className="content auth-content">
             {loading ? <p role="status">Opening Khabri…</p> : (
               <form className="sign-in" key={String(signup)} onSubmit={(event) => {

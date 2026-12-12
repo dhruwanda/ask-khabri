@@ -16,41 +16,47 @@ const extraTopics = ['World', 'Politics', 'Technology', 'Health', 'Climate', 'Ed
 const localKey = 'ask-khabri-preview-v1';
 const briefingPresets = [5, 10, 15];
 
-function usePrompt(options, paused) {
-  const [frame, setFrame] = useState(() => ({ index: 0, length: options[0].text.length, deleting: false }));
-  const [reducedMotion, setReducedMotion] = useState(false);
+function ComposerSuggestion({ options, paused, onSelect }) {
+  const [frame, setFrame] = useState({ index: 0, length: 0, deleting: false });
+  const [animate, setAnimate] = useState(false);
   useEffect(() => {
     const media = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const update = () => setReducedMotion(media.matches);
+    const update = () => setAnimate(!media.matches);
     update();
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
   }, []);
-  const active = options[frame.index % options.length].text;
+  const active = options[frame.index];
   useEffect(() => {
-    if (paused || reducedMotion) return;
+    if (paused || !animate || !active) return;
     const { index, length, deleting } = frame;
     const filled = length >= active.length;
-    const delay = deleting ? (length === 0 ? 290 : 23) : (filled ? 2550 : 45);
+    const delay = deleting ? (length === 0 ? 170 : 18) : (filled ? 1550 : 33);
     const timer = window.setTimeout(() => {
       if (deleting) {
         setFrame(length === 0
-          ? { index: (index + 1) % options.length, length: 0, deleting: false }
+          ? { index: index + 1, length: 0, deleting: false }
           : { ...frame, length: length - 1 });
       } else {
         setFrame(filled ? { ...frame, deleting: true } : { ...frame, length: length + 1 });
       }
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [active, frame, options.length, paused, reducedMotion]);
-  return { active, visible: reducedMotion || paused ? active : active.slice(0, frame.length), reducedMotion };
+  }, [active, animate, frame, paused]);
+  if (paused || !animate || !active) return null;
+  return (
+    <button className="composer-prompt" type="button" aria-label={`Use suggestion: ${active}`}
+      onClick={() => onSelect(active)}>
+      <span aria-hidden="true">{active.slice(0, frame.length)}</span>
+      <span className="cursor" aria-hidden="true" />
+    </button>
+  );
 }
 
-function Composer({ onSend, options }) {
+function Composer({ onSend, options, hidden }) {
   const [draft, setDraft] = useState('');
   const [focused, setFocused] = useState(false);
   const input = useRef(null);
-  const prompt = usePrompt(options, focused || Boolean(draft));
 
   function submit(event) {
     event.preventDefault();
@@ -61,19 +67,15 @@ function Composer({ onSend, options }) {
   }
 
   return (
-    <form className="composer" onSubmit={submit}>
+    <form className="composer" onSubmit={submit} hidden={hidden}>
       <div className="composer-body">
         <label className="sr-only" htmlFor="ask-khabri-input">Ask a question</label>
         <input id="ask-khabri-input" ref={input} value={draft} onChange={(event) => setDraft(event.target.value)}
           onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} autoComplete="off"
-          placeholder={focused ? 'Ask a question…' : ''} />
-        {!draft && !focused && (
-          <button className="composer-prompt" type="button" aria-label={`Use suggestion: ${prompt.active}`}
-            onClick={() => { setDraft(prompt.active); input.current?.focus(); }}>
-            <span aria-hidden="true">{prompt.visible}</span>
-            {!prompt.reducedMotion && <span className="cursor" aria-hidden="true" />}
-          </button>
-        )}
+          placeholder="Ask me anything" />
+        <ComposerSuggestion key={JSON.stringify(options)} options={options}
+          paused={hidden || focused || Boolean(draft)}
+          onSelect={(question) => { setDraft(question); input.current?.focus(); }} />
         <button className="send" type="submit" aria-label="Send question" disabled={!draft.trim()}><ArrowUp size={18} /></button>
       </div>
     </form>
@@ -264,8 +266,16 @@ function NewsApp({ profile, leave, signup }) {
   const followedUpdates = followedStories.filter((story) => story.unread)
     .sort((first, second) => Date.parse(second.latest.published_at) - Date.parse(first.latest.published_at));
   const orderedSuggestions = useMemo(() => {
-    const prompts = (edition?.cards ?? []).slice(0, 5).map((article) => article.questions?.[0]?.question).filter(Boolean);
-    return (prompts.length ? [...new Set(prompts)] : ['Ask about a story in the archive']).map((text) => ({ text }));
+    const stories = new Set();
+    const prompts = new Set();
+    for (const article of [...(edition?.cards ?? []), ...(edition?.archive ?? [])]) {
+      const question = article.questions?.[0]?.question;
+      if (!question || stories.has(article.story_slug) || prompts.has(question)) continue;
+      stories.add(article.story_slug);
+      prompts.add(question);
+      if (prompts.size === 5) break;
+    }
+    return [...prompts];
   }, [edition]);
 
   const go = (view, extra = {}) => {
@@ -392,25 +402,30 @@ function NewsApp({ profile, leave, signup }) {
         </header>
 
         <div className="scroll-region" ref={region}>
-          <div className={screen.view === 'profile' ? 'content profile-content' : 'content'}>
+          <div className={['chat', 'brief', 'profile'].includes(screen.view) ? 'content content-wide' : 'content'}>
             {screen.view === 'chat' && (
               <>
                 <div className="chat-header">
-                  <div className="agent-label"><span className="agent-avatar"><Bot size={19} /></span><span>Khabri</span></div>
-                  <button className="following text-button" onClick={() => go('following')}><Bookmark size={15} /> Following</button>
+                  <div className="agent-label"><span className="agent-avatar"><Bot size={15} /></span><span>Khabri</span></div>
+                  <button className="following text-button" onClick={() => go('following')}><Bookmark size={13} /> Following</button>
                 </div>
                 {restored && (preferences ? (
                   <>
                     <section className="brief-card">
-                      <div className="kicker">TODAY</div>
-                      <h1>{archiveAvailable ? 'Your daily brief is ready.' : archiveError ? 'Briefing unavailable.' : 'Preparing your briefing…'}</h1>
-                      <p>{archiveAvailable
-                        ? `${storyLabel} · ${preferences.topics.length} topics · ${followedUpdates.length} new ${followedUpdates.length === 1 ? 'development' : 'developments'}`
-                        : archiveError}</p>
+                      <div className="brief-copy">
+                        <div className="kicker">TODAY</div>
+                        <h1>{archiveAvailable ? 'Your daily brief is ready.' : archiveError ? 'Briefing unavailable.' : 'Preparing your briefing…'}</h1>
+                        <p>{archiveAvailable
+                          ? `${storyLabel} · ${preferences.topics.length} topics · ${followedUpdates.length} new ${followedUpdates.length === 1 ? 'development' : 'developments'}`
+                          : archiveError}</p>
+                        {archiveError && <button className="text-button retry-brief" onClick={() => setRefresh((value) => value + 1)}>Try again</button>}
+                      </div>
                       <div className="brief-actions">
-                        {archiveAvailable && <button className="primary" onClick={() => go('brief')}>Read today’s briefing <ArrowRight size={17} /></button>}
-                        {archiveError && <button className="primary" onClick={() => setRefresh((value) => value + 1)}>Try again</button>}
-                        <button className="text-button edit-preferences" onClick={() => go('preferences')}><SlidersHorizontal size={15} /> Change preferences</button>
+                        <button className="compact-action brief-icon" type="button" aria-label="Change preferences"
+                          title="Change preferences" onClick={() => go('preferences')}><SlidersHorizontal size={14} aria-hidden="true" /></button>
+                        {archiveAvailable && <button className="compact-action brief-icon open-brief" type="button"
+                          aria-label="Read today’s briefing" title="Read today’s briefing"
+                          onClick={() => go('brief')}><ArrowRight size={16} aria-hidden="true" /></button>}
                       </div>
                     </section>
                     {archiveAvailable && messages.length === 0 && followedUpdates.length > 0 &&
@@ -518,7 +533,7 @@ function NewsApp({ profile, leave, signup }) {
           </div>
         </div>
 
-        {screen.view !== 'check' && <Composer onSend={send} options={orderedSuggestions} />}
+        <Composer onSend={send} options={orderedSuggestions} hidden={screen.view === 'check'} />
         <nav className="bottom-tabs" aria-label="Main navigation">
           {tabs.map(([label, Icon]) => <button className="tab" key={label} type="button" disabled>
             <Icon size={19} strokeWidth={1.8} /><span>{label}</span>
