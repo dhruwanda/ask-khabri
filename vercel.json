@@ -5,6 +5,11 @@
     "backend": { "root": "backend/", "framework": "fastapi", "entrypoint": "main:app" }
   },
   "rewrites": [
+    { "source": "/api/chat", "destination": { "service": "backend" } },
+    { "source": "/api/check-claim", "destination": { "service": "backend" } },
+    { "source": "/api/changes", "destination": { "service": "backend" } },
+    { "source": "/api/article", "destination": { "service": "backend" } },
+    { "source": "/api/passage", "destination": { "service": "backend" } },
     { "source": "/api/archive", "destination": { "service": "backend" } },
     { "source": "/api/session", "destination": { "service": "backend" } },
     { "source": "/api/profile", "destination": { "service": "backend" } },
