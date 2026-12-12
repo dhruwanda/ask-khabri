@@ -104,6 +104,7 @@ function BriefingLimit({ label, unit, value, active, max, onChoose }) {
 }
 
 function Preferences({ current, onSave, onCancel, saving, error }) {
+  const submitLabel = current ? 'Save preferences' : 'Create my briefing';
   const [draft, setDraft] = useState(() => ({
     ...defaultPreferences, ...current,
     level: current?.level === 'Technical' ? 'Professional' : current?.level ?? defaultPreferences.level,
@@ -117,7 +118,7 @@ function Preferences({ current, onSave, onCancel, saving, error }) {
     aria-pressed={draft.topics.includes(topic)} onClick={() => toggle(topic)}>{topic}</button>;
 
   return (
-    <form className="setup" onSubmit={(event) => { event.preventDefault(); onSave(draft); }}>
+    <form className="setup" aria-busy={saving} onSubmit={(event) => { event.preventDefault(); onSave(draft); }}>
       <h1>{current ? 'Briefing preferences' : 'Set up your briefing.'}</h1>
       <p className="intro-copy">{current ? 'Update what Khabri keeps in mind.' : 'Choose your topics and how much you want to read.'}</p>
       <fieldset>
@@ -140,25 +141,26 @@ function Preferences({ current, onSave, onCancel, saving, error }) {
         <BriefingLimit label="Read top stories" value={draft.storyCount} active={draft.lengthMode === 'stories'}
           max={50} onChoose={(value) => setLimit('stories', 'storyCount', value)} />
       </div>
-      <div className="setup-grid">
+      <div className="setup-grid setup-controls">
         <div className="form-select">
           <label htmlFor="read-level">Reading level</label>
           <select id="read-level" value={draft.level} onChange={(event) => set('level', event.target.value)}>
             {['Plain', 'Standard', 'Professional'].map((level) => <option key={level}>{level}</option>)}
           </select>
         </div>
-        <div className="form-select">
-          <label htmlFor="delivery-time">Schedule briefing</label>
-          <input id="delivery-time" type="time" required value={draft.time} onChange={(event) => set('time', event.target.value)} />
+        <div className="setup-schedule">
+          <div className="form-select">
+            <label htmlFor="delivery-time">Schedule briefing</label>
+            <input id="delivery-time" type="time" required value={draft.time} onChange={(event) => set('time', event.target.value)} />
+          </div>
+          <button className="compact-action setup-submit" type="submit" disabled={saving}
+            aria-label={submitLabel} title={submitLabel}>
+            <ArrowRight size={16} aria-hidden="true" />
+          </button>
         </div>
+        {current && <button className="text-button setup-cancel" type="button" onClick={onCancel} disabled={saving}>Cancel</button>}
       </div>
       {error && <p className="action-error" role="alert">{error}</p>}
-      <div className="setup-actions">
-        {current && <button className="text-button" type="button" onClick={onCancel} disabled={saving}>Cancel</button>}
-        <button className="primary" type="submit" disabled={saving}>
-          {saving ? 'Saving…' : current ? 'Save preferences' : 'Create my briefing'} <ArrowRight size={17} />
-        </button>
-      </div>
     </form>
   );
 }

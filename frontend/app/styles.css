@@ -129,11 +129,17 @@ details p { color: var(--muted); padding-top: 7px; }
 .setup fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .setup fieldset legend, .form-select label { font-size: 12px; font-weight: 600; margin-bottom: 5px; }
 .setup > fieldset, .setup-grid { margin-top: 11px; }
-.setup-grid, .setup-actions { display: flex; align-items: end; flex-wrap: wrap; gap: 8px 14px; }
+.setup-grid { display: flex; align-items: end; flex-wrap: wrap; gap: 8px 14px; }
+.setup-controls { column-gap: 10px; }
+.setup-schedule { display: flex; align-items: end; gap: 6px; }
+.setup-schedule .setup-submit {
+  display: grid; place-items: center; width: 30px; height: 30px; padding: 0;
+  color: var(--accent); background: var(--accent-wash); border-color: #e6bcb0;
+}
+.setup-schedule .setup-submit:hover { background: var(--accent); color: white; }
+.setup-cancel { min-height: 30px; }
 .briefing-limits { display: grid; grid-template-columns: auto auto minmax(0, 1fr); justify-items: start; }
 .limit-or { color: var(--muted); padding-bottom: 5px; font-size: 12px; }
-.setup-actions { justify-content: flex-start; margin-top: 11px; }
-.setup-actions .primary { margin-left: auto; }
 .choices { display: flex; flex-wrap: wrap; gap: 5px; }
 .extra-topics { margin-top: 6px; }
 .extra-topics[hidden] { display: none; }
@@ -240,7 +246,6 @@ details p { color: var(--muted); padding-top: 7px; }
   .tab svg { width: 16px; height: 16px; }
   .bottom-tabs { padding: 0 2px; }
   .setup { padding: 13px; }
-  .setup-actions .primary { margin-left: 0; }
 }
 
 @media (max-width: 530px), (max-height: 530px) {
