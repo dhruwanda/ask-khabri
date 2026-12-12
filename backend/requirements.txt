@@ -1,2 +1,6 @@
 fastapi>=0.117,<1
 psycopg[binary]>=3.2,<4
+langchain-core>=1.2,<2
+langchain-openai>=1.1,<2
+itsdangerous>=2.2,<3
+cachetools>=5.5,<8

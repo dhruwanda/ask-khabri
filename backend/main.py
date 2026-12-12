@@ -1,11 +1,12 @@
 """Profiles and briefings for the ask Khabri mock archive."""
 
-from datetime import time
+from hashlib import sha256
+from secrets import token_urlsafe
 from os import getenv
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, BaseModel, Field
@@ -15,7 +16,14 @@ from accounts import (
     GUEST_READER, READING_LEVELS, SESSION_COOKIE, SESSION_SECONDS,
     begin_session, end_session, get_signed_in_profile, guest_profile, public_profile,
 )
-from news_feed.feed import follow_story, load_feed
+from claim_check import ClaimRequest, check_claim
+from llm import ModelRun, ModelUnavailable, TurnLimit
+from news_agent import ChatRequest, GuestState, chat_turn
+from news_feed.feed import load_feed, mark_story_seen
+from news_search import ChangesQuery, read_article, read_passage, what_changed
+from reader_actions import (
+    BriefingOptions, FollowAction, Level, Preferences, ReaderActions, Slug, TOPIC_TAGS,
+)
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -25,26 +33,6 @@ async def private_responses(request: Request, call_next):
     response = await call_next(request)
     response.headers["Cache-Control"] = "private, no-store"
     return response
-
-
-_TOPIC_TAGS = {
-    "India": ("policy", "elections", "public-spending", "local-government"),
-    "Delhi": ("air-quality", "traffic", "weather"),
-    "Economy": ("banking", "household-finance", "monetary-policy", "finance", "loans"),
-    "Civic": ("local-government", "public-spending", "air-quality", "local-services"),
-    "Sport": ("sports", "chess"),
-    "Science": ("research", "metabolism", "weather"),
-    "World": ("diplomacy",),
-    "Politics": ("policy", "elections"),
-    "Technology": ("scam-awareness", "data-visualisation"),
-    "Health": ("public-health", "metabolism"),
-    "Climate": ("air-quality", "weather", "heat", "water"),
-    "Education": ("research",),
-    "Culture": ("culture",),
-    "Business": ("banking", "finance", "aviation"),
-    "Law": ("policy", "consumer-rights"),
-    "Transport": ("travel", "rail", "aviation", "traffic"),
-}
 
 
 class ArchiveRequest(BaseModel):
@@ -61,14 +49,6 @@ class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=1024)
     signup: bool = False
-
-
-class PreferencesRequest(BaseModel):
-    topics: list[str] = Field(max_length=16)
-    level: Literal["Plain", "Standard", "Professional"]
-    time: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
-    minutes: int = Field(ge=1, le=60)
-    story_count: int | None = Field(default=None, ge=1, le=50)
 
 
 class FollowRequest(BaseModel):
@@ -147,63 +127,30 @@ def sign_out(request: Request, response: Response):
 
 
 @app.put("/api/profile", status_code=204)
-def save_preferences(preferences: PreferencesRequest, request: Request):
+def save_preferences(preferences: Preferences, request: Request):
     dsn = database_url()
-    profile = signed_in(request, dsn)
-    topics = list(dict.fromkeys(preferences.topics))
-    if any(topic not in _TOPIC_TAGS for topic in topics):
-        raise HTTPException(422, "Choose topics from the briefing settings.")
-    tags = sorted({tag for topic in topics for tag in _TOPIC_TAGS[topic]})
-    with psycopg.connect(dsn, connect_timeout=10) as connection:
-        connection.execute(
-            """
-            UPDATE ie_mock.readers
-            SET topics = %s, reading_level = %s, briefing_minutes = %s,
-                briefing_story_count = %s, briefing_local_time = %s
-            WHERE reader_id = %s
-            """,
-            (topics, READING_LEVELS[preferences.level], preferences.minutes,
-             preferences.story_count, time.fromisoformat(preferences.time), profile["reader_id"]),
-        )
-        connection.execute("DELETE FROM ie_mock.reader_tags WHERE reader_id = %s", (profile["reader_id"],))
-        connection.execute(
-            "INSERT INTO ie_mock.reader_tags (reader_id, tag) SELECT %s, tag FROM ie_mock.tags WHERE tag = ANY(%s)",
-            (profile["reader_id"], tags),
-        )
+    ReaderActions(dsn, signed_in(request, dsn)).update_preferences(preferences)
 
 
 @app.post("/api/follows", status_code=204)
 def update_follow(change: FollowRequest, request: Request):
     dsn = database_url()
-    reader = signed_in(request, dsn)["reader_id"]
-    if change.action == "follow":
-        try:
-            follow_story(dsn, reader, change.story_slug)
-        except ValueError:
-            raise HTTPException(404, "That story is unavailable.") from None
+    reader = ReaderActions(dsn, signed_in(request, dsn))
+    if change.action == "seen":
+        if change.article_slug:
+            mark_story_seen(dsn, reader.reader_id, change.story_slug, article_slug=change.article_slug)
         return
-    with psycopg.connect(dsn, connect_timeout=10) as connection:
-        if change.action == "unfollow":
-            connection.execute("DELETE FROM ie_mock.story_follows WHERE reader_id = %s AND story_slug = %s",
-                               (reader, change.story_slug))
-        else:
-            connection.execute(
-                """
-                UPDATE ie_mock.story_follows f
-                SET last_seen_at = greatest(f.last_seen_at, a.published_at)
-                FROM ie_mock.articles a
-                WHERE f.reader_id = %s AND f.story_slug = %s AND a.story_slug = f.story_slug
-                  AND a.slug = %s AND a.published_at <= now() AND a.role IN ('update', 'correction')
-                """,
-                (reader, change.story_slug, change.article_slug),
-            )
+    try:
+        reader.follow_story(FollowAction(action=change.action, story_slug=change.story_slug))
+    except ValueError:
+        raise HTTPException(404, "That story is unavailable.") from None
 
 
 def guest_feed(dsn, settings: ArchiveRequest):
     if settings.minutes is not None and settings.story_count is not None:
         raise HTTPException(422, "Choose either a reading time or a story count.")
     tags = None if settings.topics is None else frozenset(
-        tag for topic in settings.topics for tag in _TOPIC_TAGS.get(topic, ())
+        tag for topic in settings.topics for tag in TOPIC_TAGS.get(topic, ())
     )
     return load_feed(
         dsn, GUEST_READER, mode="briefing", minutes=settings.minutes, story_count=settings.story_count,
@@ -219,10 +166,12 @@ def archive(settings: ArchiveRequest, request: Request):
         if not settings.personal:
             return guest_feed(dsn, settings)
         profile = signed_in(request, dsn)
-        count = profile["briefing_story_count"]
-        return load_feed(
-            dsn, profile["reader_id"], mode="briefing", story_count=count, include_catalogue=True,
-        )
+        try:
+            options = BriefingOptions(minutes=settings.minutes, story_count=settings.story_count,
+                                      topics=settings.topics, level="Professional" if settings.level == "Technical" else settings.level)
+        except ValueError:
+            raise HTTPException(422, "Check the requested briefing settings.") from None
+        return ReaderActions(dsn, profile).get_briefing(options, catalogue=True)
     except ValueError:
         raise HTTPException(503, "The mock archive is unavailable. Check the database settings and ie_mock tables.")
 
@@ -232,3 +181,79 @@ def preview():
     """A quick connection check for the deployed demo."""
     result = guest_feed(database_url(), ArchiveRequest())
     return {"status": "connected", "archive_articles": result["candidate_count"], "briefing_cards": len(result["cards"])}
+
+
+class CheckRequest(ClaimRequest):
+    guest: bool = False
+
+
+def request_reader(request, local):
+    dsn = database_url()
+    if local is None:
+        return ReaderActions(dsn, signed_in(request, dsn))
+    return ReaderActions(dsn, guest_profile(dsn), local_settings=local.preferences, local_follows=local.following)
+
+
+def conversation_key(request, response, reader):
+    if not reader.guest:
+        return request.cookies[SESSION_COOKIE]
+    key = request.cookies.get("khabri_guest_chat") or token_urlsafe(32)
+    response.set_cookie("khabri_guest_chat", key, httponly=True, samesite="lax", max_age=1800,
+                        secure=request.url.scheme == "https" or bool(getenv("VERCEL")))
+    return key
+
+
+@app.exception_handler(ModelUnavailable)
+@app.exception_handler(TurnLimit)
+async def model_error(request: Request, error: Exception):
+    return JSONResponse({"detail": str(error)}, status_code=503)
+
+
+@app.post("/api/chat")
+def chat(turn: ChatRequest, request: Request, response: Response):
+    reader = request_reader(request, turn.guest)
+    key = conversation_key(request, response, reader)
+    run = ModelRun(scope=sha256(key.encode()).hexdigest())
+    try:
+        result = chat_turn(reader, turn, key, run)
+    finally:
+        trace = run.finish()
+    return {**result, "trace": trace}
+
+
+@app.post("/api/check-claim")
+def check(claim: CheckRequest, request: Request, response: Response):
+    reader = request_reader(request, GuestState() if claim.guest else None)
+    key = conversation_key(request, response, reader)
+    run = ModelRun(scope=sha256(key.encode()).hexdigest())
+    try:
+        with run.tool("check_claim"):
+            result = check_claim(reader, claim, run)
+    finally:
+        trace = run.finish()
+    return {**result, "trace": trace}
+
+
+class ChangesRequest(ChangesQuery):
+    guest: GuestState | None = None
+
+
+@app.post("/api/changes")
+def changes(query: ChangesRequest, request: Request):
+    return what_changed(request_reader(request, query.guest), query)
+
+
+@app.get("/api/article")
+def article(slug: Slug, level: Level = "Standard"):
+    result = read_article(database_url(), slug, level)
+    if not result:
+        raise HTTPException(404, "That report is unavailable in the mock archive.")
+    return result
+
+
+@app.get("/api/passage")
+def passage(article_slug: Slug, position: Annotated[int, Query(ge=1, le=10000)]):
+    result = read_passage(database_url(), article_slug, position)
+    if not result:
+        raise HTTPException(404, "That passage is unavailable in the mock archive.")
+    return result
