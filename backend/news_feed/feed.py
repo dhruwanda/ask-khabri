@@ -24,9 +24,9 @@ WHERE r.reader_id = %s
 _CARDS_SQL = """
 SELECT slug, story_slug, story_title, card_headline, section, role, is_mock,
        published_at, editorial_priority, tags, summaries, questions,
-       (SELECT body FROM ie_mock.archive_articles a WHERE a.slug = c.slug) AS body
+       CASE WHEN %s THEN (SELECT body FROM ie_mock.archive_articles a WHERE a.slug = c.slug) END AS body
 FROM ie_mock.cards c
-WHERE c.published_at <= %s
+WHERE coalesce(c.revised_at,c.published_at) <= %s
 ORDER BY c.published_at DESC, c.slug
 LIMIT %s
 """
@@ -34,6 +34,11 @@ LIMIT %s
 _FOLLOWS_SQL = """
 SELECT story_slug, last_seen_at FROM ie_mock.story_follows WHERE reader_id = %s
 """
+
+
+def card_questions(questions, level):
+    return [{"question": q["question"], "answer": q["answers"][level], "evidence_id": q["evidence_id"]}
+            for q in questions or []]
 
 
 def follow_story(database_url: str, reader_id: str, story_slug: str) -> dict:
@@ -60,12 +65,23 @@ def follow_story(database_url: str, reader_id: str, story_slug: str) -> dict:
 
 
 def mark_story_seen(
-    database_url: str, reader_id: str, story_slug: str, *, seen_through: datetime | None = None
+    database_url: str, reader_id: str, story_slug: str, *, seen_through: datetime | None = None,
+    article_slug: str | None = None,
 ) -> dict:
     """Record an explicit catch-up. Never move the cutoff backwards or into the future."""
     if seen_through is not None and seen_through.utcoffset() is None:
         raise ValueError("seen_through needs a timezone")
     with psycopg.connect(database_url, row_factory=dict_row, connect_timeout=10) as connection:
+        if article_slug is not None:
+            # Opening a report marks only eligible material from this story as read.
+            article = connection.execute("""
+                SELECT published_at FROM ie_mock.articles
+                WHERE slug=%s AND story_slug=%s AND role IN ('update','correction')
+                  AND coalesce(revised_at,published_at)<=now()
+            """, (article_slug, story_slug)).fetchone()
+            if article is None:
+                return {"status": "unchanged"}
+            seen_through = article["published_at"]
         row = connection.execute(
             """
             UPDATE ie_mock.story_follows
@@ -76,6 +92,8 @@ def mark_story_seen(
             (seen_through, reader_id, story_slug),
         ).fetchone()
         if row is None:
+            if article_slug is not None:
+                return {"status": "unchanged"}
             raise ValueError("The reader does not follow this story")
 
     return {"reader_id": reader_id, "story_slug": story_slug,
@@ -104,7 +122,7 @@ def load_feed(
         profile = connection.execute(_PROFILE_SQL, (reader_id,)).fetchone()
         if profile is None:
             raise ValueError("Reader profile was not found in ie_mock.readers")
-        rows = connection.execute(_CARDS_SQL, (now, MAX_CANDIDATES)).fetchall()
+        rows = connection.execute(_CARDS_SQL, (include_catalogue, now, MAX_CANDIDATES)).fetchall()
         follows = connection.execute(_FOLLOWS_SQL, (reader_id,)).fetchall() if mode == "briefing" and followed_stories is None else []
 
     saved_follows = {row["story_slug"]: row["last_seen_at"] for row in follows}
@@ -132,11 +150,7 @@ def load_feed(
             "is_mock": row["is_mock"],
             "published_at": article.published_at.isoformat(),
             "tags": list(article.tags),
-            "questions": [
-                {"question": q["question"], "answer": q["answers"][reader.reading_level],
-                 "evidence_id": q["evidence_id"]}
-                for q in (row["questions"] or [])
-            ],
+            "questions": card_questions(row["questions"], reader.reading_level),
         }
         if include_catalogue:
             card["body"] = row["body"]
