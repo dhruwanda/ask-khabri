@@ -6,6 +6,9 @@
   },
   "rewrites": [
     { "source": "/api/archive", "destination": { "service": "backend" } },
+    { "source": "/api/session", "destination": { "service": "backend" } },
+    { "source": "/api/profile", "destination": { "service": "backend" } },
+    { "source": "/api/follows", "destination": { "service": "backend" } },
     { "source": "/(.*)", "destination": { "service": "frontend" } }
   ]
 }
