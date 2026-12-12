@@ -10,6 +10,8 @@ export const metadata = {
   description: 'A daily briefing and a place to ask what happened.',
 };
 
+export const viewport = { interactiveWidget: 'resizes-content' };
+
 export default function RootLayout({ children }) {
   return (
     <html lang="en">

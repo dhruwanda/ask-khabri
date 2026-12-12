@@ -6,13 +6,15 @@ import {
   Compass, House, LayoutGrid, Plus, ShieldCheck, SlidersHorizontal, UserRound,
 } from 'lucide-react';
 import { defaultPreferences, findArticle } from './news';
+import { api, Session } from './session';
 
 const tabs = [
-  ['Home', House], ['Media', CirclePlay], ['Discover', Compass], ['Sections', LayoutGrid], ['Profile', UserRound],
+  ['Home', House], ['Media', CirclePlay], ['Discover', Compass], ['Sections', LayoutGrid],
 ];
 const primaryTopics = ['India', 'Delhi', 'Economy', 'Civic', 'Sport', 'Science'];
 const extraTopics = ['World', 'Politics', 'Technology', 'Health', 'Climate', 'Education', 'Culture', 'Business', 'Law', 'Transport'];
 const localKey = 'ask-khabri-preview-v1';
+const briefingPresets = [5, 10, 15];
 
 function usePrompt(options, paused) {
   const [frame, setFrame] = useState(() => ({ index: 0, length: options[0].text.length, deleting: false }));
@@ -79,12 +81,12 @@ function Composer({ onSend, options }) {
 }
 
 function BriefingLimit({ label, unit, value, active, max, onChoose }) {
-  const custom = typeof value === 'string';
+  const custom = !briefingPresets.includes(value);
   return (
     <fieldset className="briefing-limit">
       <legend>{label}</legend>
       <div className="choices">
-        {[5, 10, 15].map((preset) => <button className="chip" key={preset} type="button"
+        {briefingPresets.map((preset) => <button className="chip" key={preset} type="button"
           aria-pressed={active && value === preset} onClick={() => onChoose(preset)}>
           {preset}{unit && ` ${unit}`}
         </button>)}
@@ -99,7 +101,7 @@ function BriefingLimit({ label, unit, value, active, max, onChoose }) {
   );
 }
 
-function Preferences({ current, onSave, onCancel }) {
+function Preferences({ current, onSave, onCancel, saving, error }) {
   const [draft, setDraft] = useState(() => ({
     ...defaultPreferences, ...current,
     level: current?.level === 'Technical' ? 'Professional' : current?.level ?? defaultPreferences.level,
@@ -148,9 +150,12 @@ function Preferences({ current, onSave, onCancel }) {
           <input id="delivery-time" type="time" required value={draft.time} onChange={(event) => set('time', event.target.value)} />
         </div>
       </div>
+      {error && <p className="action-error" role="alert">{error}</p>}
       <div className="setup-actions">
-        {current && <button className="text-button" type="button" onClick={onCancel}>Cancel</button>}
-        <button className="primary" type="submit">{current ? 'Save preferences' : 'Create my briefing'} <ArrowRight size={17} /></button>
+        {current && <button className="text-button" type="button" onClick={onCancel} disabled={saving}>Cancel</button>}
+        <button className="primary" type="submit" disabled={saving}>
+          {saving ? 'Saving…' : current ? 'Save preferences' : 'Create my briefing'} <ArrowRight size={17} />
+        </button>
       </div>
     </form>
   );
@@ -170,12 +175,24 @@ function StoryRow({ article, onOpen, update = false }) {
 }
 
 export default function Home() {
-  const [preferences, setPreferences] = useState(null);
+  return <Session>{(profile, leave, signup) => (
+    <NewsApp key={profile.username} profile={profile} leave={leave} signup={signup} />
+  )}</Session>;
+}
+
+function NewsApp({ profile, leave, signup }) {
+  const { guest } = profile;
+  const [preferences, setPreferences] = useState(profile.preferences);
   const [follows, setFollows] = useState(null);
   const [edition, setEdition] = useState(null);
   const [archiveError, setArchiveError] = useState('');
   const [refresh, setRefresh] = useState(0);
-  const [restored, setRestored] = useState(false);
+  const [restored, setRestored] = useState(!guest);
+  const [guestCustomized, setGuestCustomized] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [followBusy, setFollowBusy] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [actionError, setActionError] = useState('');
   const [screen, setScreen] = useState({ view: 'chat' });
   const [messages, setMessages] = useState([]);
   const [claim, setClaim] = useState('');
@@ -184,18 +201,26 @@ export default function Home() {
   const region = useRef(null);
 
   useEffect(() => {
+    if (!guest) return;
     try {
       const saved = JSON.parse(window.localStorage.getItem(localKey) || '{}');
-      setPreferences(saved.preferences ?? null);
+      if (saved.preferences) {
+        setPreferences(saved.preferences);
+        setGuestCustomized(true);
+      }
       if (saved.following && !Array.isArray(saved.following)) setFollows(saved.following);
     } catch {}
     setRestored(true);
-  }, []);
+  }, [guest]);
   useEffect(() => {
-    if (restored) {
-      try { window.localStorage.setItem(localKey, JSON.stringify({ preferences, following: follows })); } catch {}
+    if (guest && restored) {
+      try {
+        window.localStorage.setItem(localKey, JSON.stringify({
+          preferences: guestCustomized ? preferences : null, following: follows,
+        }));
+      } catch {}
     }
-  }, [preferences, follows, restored]);
+  }, [guest, guestCustomized, preferences, follows, restored]);
   useEffect(() => {
     if (region.current) region.current.scrollTop = 0;
   }, [screen, preferences]);
@@ -209,19 +234,23 @@ export default function Home() {
     setArchiveError('');
     const { topics, level, lengthMode, minutes, storyCount } = preferences ?? defaultPreferences;
     const limit = lengthMode === 'stories' ? { story_count: Number(storyCount) } : { minutes: Number(minutes) };
-    fetch('/api/archive', {
+    const guestSettings = guestCustomized ? { topics, level, ...limit } : {};
+    api('archive', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ topics, level, ...limit, following: follows }),
+      body: guest ? { ...guestSettings, following: follows } : { personal: true },
+      username: guest ? undefined : profile.username,
       signal: controller.signal,
-    }).then(async (response) => {
-      if (!response.ok) throw new Error('Couldn’t reach the archive.');
-      setEdition(await response.json());
-    }).catch((error) => {
-      if (error.name !== 'AbortError') setArchiveError('The archive is unavailable. Try again.');
+    }).then(setEdition).catch((error) => {
+      if (error.status === 401) {
+        leave(true).catch(() => setArchiveError('Your session expired. Reload to sign in again.'));
+        return;
+      }
+      if (error.name !== 'AbortError') {
+        setArchiveError(error.status === 409 ? error.message : 'The archive is unavailable. Try again.');
+      }
     });
     return () => controller.abort();
-  }, [restored, preferences, follows, refresh]);
+  }, [guest, guestCustomized, leave, profile.username, restored, preferences, follows, refresh]);
 
   const catalogue = edition?.archive ?? [];
   const brief = edition?.cards ?? [];
@@ -239,22 +268,57 @@ export default function Home() {
     return (prompts.length ? [...new Set(prompts)] : ['Ask about a story in the archive']).map((text) => ({ text }));
   }, [edition]);
 
-  const go = (view, extra = {}) => setScreen({ view, ...extra });
+  const go = (view, extra = {}) => {
+    setActionError('');
+    setScreen({ view, ...extra });
+  };
   const openChat = () => go('chat');
   const openStory = (id, update = false) => {
     const article = catalogue.find((item) => item.slug === id);
-    if (update && article && Object.hasOwn(following, article.story_slug)) {
-      const seen = Math.max(Date.parse(article.published_at), Date.parse(following[article.story_slug]) || 0);
-      setFollows({ ...following, [article.story_slug]: new Date(seen).toISOString() });
-    }
     go('article', { id, update, previous: screen });
+    if (article && ['update', 'correction'].includes(article.role) && Object.hasOwn(following, article.story_slug)) {
+      const seen = Math.max(Date.parse(article.published_at), Date.parse(following[article.story_slug]) || 0);
+      if (!following[article.story_slug] || seen > Date.parse(following[article.story_slug])) {
+        if (guest) setFollows({ ...following, [article.story_slug]: new Date(seen).toISOString() });
+        else changeFollow({ action: 'seen', story_slug: article.story_slug, article_slug: article.slug });
+      }
+    }
   };
 
   function toggleFollow(slug) {
+    const exists = Object.hasOwn(following, slug);
+    if (!guest) {
+      changeFollow({ action: exists ? 'unfollow' : 'follow', story_slug: slug });
+      return;
+    }
     const next = { ...following };
-    if (Object.hasOwn(next, slug)) delete next[slug];
+    if (exists) delete next[slug];
     else next[slug] = new Date().toISOString();
     setFollows(next);
+  }
+
+  async function handleActionError(error) {
+    if (error.status === 401) {
+      try {
+        await leave(true);
+      } catch {
+        setActionError('Your session expired. Reload to sign in again.');
+      }
+    } else setActionError(error.message);
+  }
+
+  async function changeFollow(change) {
+    setFollowBusy(true);
+    setActionError('');
+    try {
+      await api('follows', { method: 'POST', body: change, username: profile.username });
+      // Load the saved state before allowing another edit to this story.
+      setEdition(await api('archive', { method: 'POST', body: { personal: true }, username: profile.username }));
+    } catch (error) {
+      await handleActionError(error);
+    } finally {
+      setFollowBusy(false);
+    }
   }
 
   function send(question) {
@@ -281,15 +345,45 @@ export default function Home() {
   const storyLabel = `${brief.length} ${brief.length === 1 ? 'story' : 'stories'}`;
   const budgetLabel = edition?.budget_minutes != null ? ` · ${edition.budget_minutes}-minute budget` : '';
 
-  function savePreferences(choices) {
-    setEdition(null);
-    setPreferences(choices);
-    openChat();
+  async function savePreferences(choices) {
+    setSaving(true);
+    setActionError('');
+    try {
+      if (!guest) {
+        const inMinutes = choices.lengthMode !== 'stories';
+        const minutes = Number(choices.minutes);
+        const validMinutes = Number.isInteger(minutes) && minutes >= 1 && minutes <= 60;
+        const preferences = {
+          topics: choices.topics, level: choices.level, time: choices.time,
+          minutes: validMinutes ? minutes : defaultPreferences.minutes,
+          story_count: inMinutes ? null : Number(choices.storyCount),
+        };
+        await api('profile', { method: 'PUT', body: preferences, username: profile.username });
+      } else setGuestCustomized(true);
+      setEdition(null);
+      setPreferences(choices);
+      openChat();
+    } catch (error) {
+      await handleActionError(error);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function signOut() {
+    setSigningOut(true);
+    setActionError('');
+    try {
+      await leave();
+    } catch (error) {
+      setActionError(error.message);
+      setSigningOut(false);
+    }
   }
 
   return (
     <main className="stage">
-      <section className="app-frame" aria-label="ask Khabri square preview">
+      <section className="app-frame" aria-label="ask Khabri">
         <header className="app-header">
           <button className="wordmark" aria-label="ask Khabri home" onClick={openChat}><em>ask</em> Khabri</button>
           <button className="claim-button" onClick={() => { setCheck(null); go('check', { previous: screen }); }}>
@@ -298,7 +392,7 @@ export default function Home() {
         </header>
 
         <div className="scroll-region" ref={region}>
-          <div className="content">
+          <div className={screen.view === 'profile' ? 'content profile-content' : 'content'}>
             {screen.view === 'chat' && (
               <>
                 <div className="chat-header">
@@ -322,7 +416,7 @@ export default function Home() {
                     {archiveAvailable && messages.length === 0 && followedUpdates.length > 0 &&
                       <StoryRow article={followedUpdates[0].latest} onOpen={openStory} update />}
                   </>
-                ) : <Preferences onSave={savePreferences} />)}
+                ) : <Preferences onSave={savePreferences} saving={saving} error={actionError} />)}
                 <div className="messages" aria-live="polite">
                   {messages.map((message, index) => <div key={index} className="exchange">
                     <p className="user-bubble">{message.question}</p>
@@ -336,7 +430,34 @@ export default function Home() {
             )}
 
             {screen.view === 'preferences' && <Preferences current={preferences}
-              onSave={savePreferences} onCancel={openChat} />}
+              onSave={savePreferences} onCancel={screen.previous ? () => go('profile') : openChat}
+              saving={saving} error={actionError} />}
+
+            {screen.view === 'profile' && (
+              <section aria-labelledby="profile-title">
+                <h1 className="compact-title" id="profile-title">Profile</h1>
+                <div className="profile-row">
+                  <h2 className="profile-username">{profile.username}</h2>
+                  <div className="compact-actions profile-actions">
+                    <button className="compact-action" aria-label="Edit briefing preferences"
+                      onClick={() => go('preferences', { previous: screen })}>Preferences</button>
+                    <button className="compact-action" aria-label="Following stories"
+                      onClick={() => go('following', { previous: screen })}>Following</button>
+                    {guest && <button className="compact-action" onClick={signup}>Sign up</button>}
+                    <button className="compact-action" onClick={signOut} disabled={signingOut}>
+                      {guest ? 'Exit guest' : 'Sign out'}
+                    </button>
+                  </div>
+                </div>
+                <div className="profile-topics">
+                  <h2>Followed topics</h2>
+                  {preferences?.topics.length ? <ul className="topic-list">
+                    {preferences.topics.map((topic) => <li key={topic} className="chip">{topic}</li>)}
+                  </ul> : <p>No topics selected.</p>}
+                </div>
+                {actionError && <p className="action-error" role="alert">{actionError}</p>}
+              </section>
+            )}
 
             {screen.view === 'brief' && <>
               <button className="text-button back" onClick={openChat}><ArrowLeft size={16} /> Khabri</button>
@@ -347,7 +468,9 @@ export default function Home() {
             </>}
 
             {screen.view === 'following' && <>
-              <button className="text-button back" onClick={openChat}><ArrowLeft size={16} /> Khabri</button>
+              <button className="text-button back" onClick={() => screen.previous ? go('profile') : openChat()}>
+                <ArrowLeft size={16} /> {screen.previous ? 'Profile' : 'Khabri'}
+              </button>
               <h1>Following</h1>
               {followedStories.length ? followedStories.map(({ slug, reports, latest }) =>
                 <section className="follow-item" key={slug}>
@@ -363,10 +486,11 @@ export default function Home() {
               <h1 className="article-headline">{opened.headline}</h1>
               <p className="article-body">{opened.body}</p>
               <div className="article-actions">
-                <button className="outline" onClick={() => toggleFollow(opened.story_slug)}>
+                <button className="outline" onClick={() => toggleFollow(opened.story_slug)} disabled={followBusy}>
                   <Plus size={15} /> {Object.hasOwn(following, opened.story_slug) ? 'Unfollow story' : 'Follow story'}
                 </button>
               </div>
+              {actionError && <p className="action-error" role="alert">{actionError}</p>}
               <h2 className="questions-title">Three questions to ask</h2>
               {opened.questions.map(({ question, answer, evidence_id }) => <details key={evidence_id + question}>
                 <summary>{question}<ChevronDown size={16} /></summary><p>{answer}</p>
@@ -399,7 +523,12 @@ export default function Home() {
           {tabs.map(([label, Icon]) => <button className="tab" key={label} type="button" disabled>
             <Icon size={19} strokeWidth={1.8} /><span>{label}</span>
           </button>)}
-          <button className="tab selected" type="button" aria-current="page" onClick={openChat}>
+          <button className={screen.view === 'profile' ? 'tab selected' : 'tab'} type="button"
+            aria-current={screen.view === 'profile' ? 'page' : undefined} onClick={() => go('profile')}>
+            <UserRound size={19} strokeWidth={1.8} /><span>Profile</span>
+          </button>
+          <button className={screen.view === 'profile' ? 'tab' : 'tab selected'} type="button"
+            aria-current={screen.view === 'profile' ? undefined : 'page'} onClick={openChat}>
             <Bot size={19} strokeWidth={1.8} /><span><em>ask</em> Khabri</span>
           </button>
         </nav>
