@@ -121,7 +121,58 @@ class ReaderAgentTests(unittest.TestCase):
         self.assertEqual(other.post("/api/chat", headers={"X-Khabri-Profile": self.name},
                                     json={"message": "My news"}).status_code, 409)
         self.assertEqual(len(self.gateway.requests), 5)
-        self.assertEqual(len(self.gateway.requests[0]["tools"]), 6)
+        tool_names = {t["function"]["name"] for t in self.gateway.requests[0]["tools"]}
+        self.assertEqual(tool_names, {"get_briefing", "get_reader_profile", "update_preferences",
+                                      "follow_story", "what_changed", "search_archive", "check_claim"})
+
+    def test_profile_questions_read_only_the_signed_in_readers_settings(self):
+        self.reader.put("/api/profile", json={**BASE, "topics": ["Transport"]})
+        self.reader.post("/api/follows", json={"action": "follow", "story_slug": "air-quality"})
+        original = self.reader.get("/api/session").json()
+        cutoff = self.edition()["following"]["air-quality"]
+
+        prefs = self.chat("What are my current preferences?",
+                          calls(("get_reader_profile", {"section": "preferences"})), answer())["results"][0]
+        self.assertEqual(prefs["profile"]["preferences"], {"topics": ["Transport"], "level": "Plain",
+                                                          "time": "07:15", "story_count": 3})
+        for detail in ("3 stories", "Transport", "Plain", "07:15"):
+            self.assertIn(detail, prefs["text"])
+
+        overview = self.chat("What do you know about me?", calls(("get_reader_profile", {})), answer())["results"][0]
+        self.assertEqual(overview["profile"]["username"], self.name)
+        self.assertIn("Air quality in Nayanpur", overview["text"])
+        self.assertTrue(overview["profile"]["preferences_saved"])
+        self.assertEqual(overview["profile"]["followed_stories"][0]["last_seen_at"], cutoff)
+        self.assertEqual(original, self.reader.get("/api/session").json())
+        self.assertEqual(self.edition()["following"]["air-quality"], cutoff)
+
+        other, name = self.signup()
+        second = self.chat("What do you know about me?", calls(("get_reader_profile", {})), answer(),
+                           client=other)["results"][0]
+        self.assertEqual(second["profile"]["username"], name)
+        self.assertFalse(second["profile"]["preferences_saved"])
+        self.assertFalse(second["profile"]["followed_stories"])
+        self.assertIn("default", second["text"])
+        invalid = self.chat("Read another profile", calls(("get_reader_profile", {"reader_id": self.name})),
+                            answer(), client=other)["results"][0]
+        self.assertEqual(invalid["status"], "invalid")
+        self.assertNotIn("profile", invalid)
+
+    def test_profile_read_respects_browser_settings_without_saving_them(self):
+        guest = TestClient(app)
+        original = guest.get("/api/session?guest=true").json()
+        state = {"preferences": {**BASE, "story_count": None, "minutes": 12},
+                 "following": {"air-quality": "2026-12-08T06:30:00Z"}}
+        result = self.chat("What are my settings?", calls(("get_reader_profile", {})), answer(),
+                           guest=state, client=guest)["results"][0]
+        self.assertTrue(result["profile"]["guest"])
+        self.assertIn("12 minutes", result["text"])
+        # The web client reserves these top-level keys for changes to local storage.
+        self.assertFalse({"preferences", "following", "refresh"} & result.keys())
+        progress = self.chat("Where did I leave off?", calls(("get_reader_profile", {"section": "reading_progress"})),
+                             answer(), guest=state, client=guest)["results"][0]
+        self.assertIn("08 Dec 2026, 12:00 IST", progress["text"])
+        self.assertEqual(guest.get("/api/session?guest=true").json(), original)
 
     def test_clarification_and_context_cannot_cross_accounts(self):
         ambiguous = self.chat("Follow the Nayanpur story", calls(("search_archive", {"terms": ["Nayanpur"]})),
