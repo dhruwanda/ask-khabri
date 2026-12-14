@@ -16,7 +16,7 @@ from accounts import (
     GUEST_READER, READING_LEVELS, SESSION_COOKIE, SESSION_SECONDS,
     begin_session, end_session, get_signed_in_profile, guest_profile, public_profile,
 )
-from claim_check import ClaimRequest, check_claim
+from check_claim import ClaimRequest, check_claim
 from llm import ModelRun, ModelUnavailable, TurnLimit
 from news_agent import ChatRequest, GuestState, chat_turn
 from news_feed.feed import load_feed, mark_story_seen

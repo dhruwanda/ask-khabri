@@ -20,9 +20,9 @@ logger = logging.getLogger("uvicorn.error.khabri.agent")
 # Each purpose can use a different model alias on the same gateway.
 # Values here are defaults. The gateway may require temperature to be omitted.
 PURPOSES = {
-    "chat":    {"max_tokens": 850,  "temperature": 0.0, "timeout": 20},
-    "extract": {"max_tokens": 500,  "temperature": 0.0, "timeout": 15},
-    "verify":  {"max_tokens": 1400, "temperature": 0.0, "timeout": 30},
+    "chat": {"max_tokens": 850, "temperature": 0.0, "timeout": 20},
+    "keyword_extraction": {"max_tokens": 500, "temperature": 0.0, "timeout": 15},
+    "reasoning": {"max_tokens": 1400, "temperature": 0.0, "timeout": 30},
 }
 MAX_MODEL_CALLS = 4
 MAX_TOOL_CALLS = 8
@@ -51,24 +51,34 @@ class ModelSettings:
 def settings_for(purpose):
     defaults = PURPOSES[purpose]
     prefix = "KHABRI_" + purpose.upper() + "_"
+    # Existing deployments may still use the original names for these two jobs.
+    old_prefix = {"keyword_extraction": "KHABRI_EXTRACT_", "reasoning": "KHABRI_VERIFY_"}.get(purpose)
+
+    def setting(name, default=None):
+        value = getenv(prefix + name)
+        if value is None and old_prefix:
+            return getenv(old_prefix + name, default)
+        return default if value is None else value
+
     url = getenv("KHABRI_LLM_BASE_URL", "").rstrip("/")
-    model = getenv(prefix + "MODEL") or getenv("KHABRI_MODEL", "")
+    model = setting("MODEL") or getenv("KHABRI_MODEL", "")
     if not url or not model:
         raise ModelUnavailable("Chat and claim checking need a model endpoint and model name in the backend settings.")
     try:
-        raw = getenv(prefix + "TEMPERATURE", str(defaults["temperature"]))
+        raw = setting("TEMPERATURE", str(defaults["temperature"]))
         temperature = None if raw.lower() in ("", "omit") else float(raw)
-        tokens = int(getenv(prefix + "MAX_TOKENS", str(defaults["max_tokens"])))
-        timeout = float(getenv(prefix + "TIMEOUT", str(defaults["timeout"])))
+        tokens = int(setting("MAX_TOKENS", str(defaults["max_tokens"])))
+        timeout = float(setting("TIMEOUT", str(defaults["timeout"])))
         if tokens < 1 or not 0 < timeout <= 120 or (temperature is not None and not 0 <= temperature <= 2):
             raise ValueError()
     except ValueError:
         raise ModelUnavailable("Check the model parameters in the backend settings.") from None
-    return ModelSettings(url, model, temperature, tokens, timeout, getenv(prefix + "REASONING_EFFORT") or None)
+    return ModelSettings(url, model, temperature, tokens, timeout, setting("REASONING_EFFORT") or None)
 
 
 @lru_cache(maxsize=6)
 def _client(settings, key):
+    # Groq and OmniRoute can receive LangChain tool calls in this API format.
     from langchain_openai import ChatOpenAI
 
     options = {"reasoning_effort": settings.reasoning_effort} if settings.reasoning_effort else {}
