@@ -1,125 +1,56 @@
 # ask Khabri
 
-[Open the web app](https://ask-khabri.vercel.app)
+A personal news agent that builds a daily briefing readers can finish in the time they choose. Each story explains what changed, why it matters and what the reporting supports. The aim is for readers to leave feeling informed and satisfied.
 
-I have five minutes to read the news. What's changed since I last checked? Why should it matter to me as a citizen? And how do I know when I'm done?
+This first-party prototype for *The Indian Express* uses **25 fictional articles across 11 developing stories**. [Open the web app](https://ask-khabri.vercel.app)
 
-I wanted there to be an end to the briefing. The last line is **You're caught up.** If I put my phone away feeling well informed and satisfied, Khabri has done its job. If I'm curious, I can still open the reporter's original piece.
+## Workflow
 
-I built this standalone prototype to show how a personal news agent could work within *The Indian Express* app. The mock newsroom archive has **25 articles across 11 developing stories**. All reporting and sources are fictional.
+![The daily briefing and chat use the same archive. The dotted branch shows the planned WhatsApp channel.](ask-khabri.png)
 
-## Personal relevance along with editorial judgement
+The Next.js app opens a Python-ranked briefing with zero model calls. In chat, FastAPI identifies the reader from the session. A LangChain agent selects tools and uses their results to decide its next step. Python validates and executes each action. [Editable diagram](ask-khabri.drawio)
 
-I might read three articles on the railways today because I have a train to catch tomorrow. How much does that tell you about the news I'd like to read six months from now?
+## What's built so far
 
-**A reader should be able to explore a subject without accidentally training their future news feed.**
+- **Briefing selection.** `get_briefing` fits one article per story to a time or story limit. Editorial priority and recency set the lead. Topic matches receive a small boost, with room for other desks when scores are close.
+- **Reader preferences.** `get_reader_profile` shows settings and follows. `update_preferences` saves explicit choices. “Five stories today” applies to one edition. “Five from now on” sets the default.
+- **Story tracking.** `follow_story` tracks an event. `what_changed` finds material updates and corrections since the reader followed it or last opened an update. An unread update can earn a briefing slot.
+- **Archive search.** `search_archive` retrieves dated passages and sources through PostgreSQL full-text search. Each article has Plain, Standard and Professional summaries and three questions with cited answers.
+- **Claim verification.** `check_claim` extracts claims, compares passages and can search once more with revised terms. In Nayanpur, the Ring Road noon index fell from 278 on 5 December to 172 on 8 December. The effect of traffic restrictions remains unresolved.
 
-I choose my topics, reading time or story count, and language level â€” Plain, Standard or Professional. Editorial priority and recency decide the lead. For the remaining slots, matching three of my interests earns the same small boost as matching one. Where scores are close, Khabri makes room for stories from other desks.
+Groq hosts the open-weight GPT-OSS models. The demo uses 20B for chat and keyword extraction and 120B to assess evidence. **Tools used** shows each chat request’s tool calls and latency.
 
-Transport is a **topic**. A change in catering rules on a train is a **story**. The first report, an explainer and a correction are three **articles**. They get one place in the briefing. If I follow the story, a material change can earn it a place again.
+## Mock newsroom archive
 
-## What would I ask before forming a view?
-
-> The air quality in Nayanpur improved because the traffic restrictions worked.
-
-**Did the index fall?** Yes, from 278 at noon on 5 December to 172 at noon on 8 December, both at Ring Road.
-
-**What else changed?** The weather station recorded faster winds. Traffic restrictions remained in place.
-
-**Can the city credit its restrictions for the fall?** The readings don't establish how much either factor contributed.
-
-Personalisation should help determine what deserves a reader's attention. Even in a two-line summary in plain language, I'd want that last qualification to survive.
-
-Each article has three questions to ask, with answers linked to the dated passages and sources behind them.
-
-## What makes Khabri agentic?
-
-â€œGive me five stories todayâ€ changes one briefing. â€œFrom now on, give me five storiesâ€ saves a standing instruction. Khabri interprets the request, picks the tools and can use one result to decide what to do next.
-
-| Tool | What it does |
-| --- | --- |
-| `get_briefing` | Assembles a briefing within my reading budget. |
-| `get_reader_profile` | Shows my preferences, follows and reading progress. |
-| `update_preferences` | Saves changes I request, such as adding Transport. |
-| `follow_story` | Follows or unfollows a story, asking which one if several fit. |
-| `what_changed` | Finds updates and corrections since I last read a followed story. Seeing the headline leaves it unread. Opening the update marks it as read for me. |
-| `search_archive` | Retrieves dated reports, passages and their sources. |
-| `check_claim` | Checks pasted claims against the reporting and cites its evidence. |
-
-Six tools are deterministic. **Claim checking is an AI-assisted workflow.** The model breaks down the claim, picks search terms and compares passages retrieved by PostgreSQL full-text search. If the evidence is thin, it can revise the terms and search once more.
-
-A claim can be supported, contradicted, disputed or unresolved. Two articles quoting the same civic budget register still count as one source for those figures.
-
-<details>
-<summary>How a chat request works</summary>
-
-The Next.js app sends the message to FastAPI. The backend identifies the reader from the session cookie. In the [LangChain loop](backend/news_agent.py), the model requests tools. Python validates and executes them for that reader and returns the results to the loop and the app.
-
-Groq hosts the open-weight models. GPT-OSS 20B handles chat and keyword extraction. GPT-OSS 120B compares the evidence. A request gets up to four model calls. **Tools used** shows the tool sequence, call count and time taken.
-
-The open article and up to five recent messages help resolve â€œthat storyâ€. Chat context expires after 30 minutes of inactivity. Signed-in readers' preferences and follows persist in PostgreSQL. Guest changes stay in the browser.
-
-</details>
-
-<details>
-<summary>Inside the mock newsroom archive</summary>
-
-I set up the `ie_mock` schema in PostgreSQL on Supabase. Each article is a short, three-paragraph piece. The summaries, questions and evidence links are prepared once and reused across readers. The [ranking code](backend/news_feed/ranking.py) uses fixed weights and estimates reading time from the headline and summary. Opening the standard briefing takes zero model calls.
+Supabase hosts the `ie_mock` PostgreSQL schema. Prepared summaries and answers are reused across readers.
 
 | Tables | What they store |
 | --- | --- |
-| `stories`, `articles` | Events and their coverage, including updates, context, companion pieces and corrections. Event, publication and revision dates are separate. |
-| `tags`, `story_tags`, `article_tags` | Subjects associated with each story and article. |
-| `article_passages`, `sources` | Searchable passages, their sources and when each source became available. |
-| `card_questions` | Questions, answers at each language level and links to supporting passages. |
-| `readers`, `reader_tags`, `story_follows` | Briefing settings, interests, last visit and where each reader left off on each followed story. |
-| `reader_credentials`, `reader_sessions` | Password hashes and sign-in sessions. |
+| `stories`, `articles` | Developing events, coverage types, editorial priority and reporting dates |
+| `tags`, `story_tags`, `article_tags` | Topics assigned to stories and articles |
+| `sources`, `article_passages`, `card_questions` | Underlying sources, searchable passages, questions and cited answers |
+| `readers`, `reader_tags`, `story_follows` | Settings, interests, follows and per-story reading progress |
+| `reader_credentials`, `reader_sessions` | Password hashes and sign-in sessions |
 
-</details>
+## Run locally
 
-## Where should the agent live?
+1. Use a PostgreSQL database containing the mock archive and reader schema. The installers and seed data are maintained separately. Copy [backend/.env.example](backend/.env.example) to `backend/.env.local` and fill in your database and model provider details. Model and response length are configurable per task.
+2. In `backend/`, with a Python virtual environment active, run
 
-The Indian Express could build its own agent or make selected tools available to a personal agent like Hermes through a Model Context Protocol (MCP) server.
+   ```sh
+   python -m pip install -r requirements.txt uvicorn python-dotenv
+   python -m uvicorn main:app --env-file .env.local --port 9010
+   ```
 
-I chose the **first-party approach** to keep the reader's relationship with the publication direct. The newsroom can present the reporting, evidence and corrections together. In production, an approved newsroom feed and the reader's subscription would govern access.
+3. In `frontend/.env.local`, point the [local API setting](frontend/next.config.js#L3) to `http://127.0.0.1:9010`. From `frontend/` in a second terminal, run the commands below and open [localhost:3000](http://localhost:3000).
 
-The other approach got me thinking. **If my personal agent can ask the newspaper for news, could the newspaper's agent also ask mine what I'd like to read?**
+   ```sh
+   npm ci
+   npm run dev
+   ```
 
-I see three levels of personalisation.
+## Distribution and personalisation
 
-1. **Explicit, available today.** I choose my interests and can inspect and edit my standing instructions.
-2. **Behavioural.** Reading patterns and feedback could refine the ranking. I'd want to know whether I felt better informed. Time spent in the app is a poor proxy for that.
-3. **Cross-agent.** To help with a cold start, my assistant could suggest preferences when I sign up. I'd approve exactly what it shares.
+The first-party app keeps editorial decisions and the reader relationship with the publisher. Personalisation is **explicit** today. Readers can explore a subject without changing their saved interests. **Behavioural personalisation** could use reading patterns and feedback. **Cross-agent personalisation** could let readers import selected preferences from their assistant with consent. A future Model Context Protocol (MCP) server could separately give that assistant access to publisher-approved reporting.
 
-Permission to retrieve reporting through MCP and permission to share reader preferences would be separate.
-
-**WhatsApp is a work in progress.** I'd like to request my briefing, follow a story or forward a claim for checking right where I received it. The plan is to reuse the same tools with a separate WhatsApp profile. The web app saves a preferred briefing time. Scheduled delivery is still to come.
-
-## Ideas I borrowed
-
-Faye D'Souza's Beatroot News got me thinking about what matters to a citizen. Julie Young's *Brain Rot Bot* gave me the idea of a briefing I could finish. Kashish Kapoor's FinanceRadar helped me think about grouping articles around a developing event.
-
-<details>
-<summary>Running locally</summary>
-
-A local copy needs a PostgreSQL database with the `ie_mock` archive, reader tables, views and functions. The database installers and sample data are maintained separately from this repository.
-
-Copy [backend/.env.example](backend/.env.example) to `backend/.env.local` and fill in your database connection and model provider details. You can choose a model for each job and optionally adjust response length, timeout, temperature and reasoning effort. See [llm.py](backend/llm.py).
-
-From `backend/`, with a Python virtual environment active, run
-
-```sh
-python -m pip install -r requirements.txt uvicorn python-dotenv
-python -m uvicorn main:app --env-file .env.local --port 9010
-```
-
-In `frontend/.env.local`, set the local API URL used in [next.config.js](frontend/next.config.js) to `http://127.0.0.1:9010`. From `frontend/` in a second terminal, run
-
-```sh
-npm ci
-npm run dev
-```
-
-Open [localhost:3000](http://localhost:3000).
-
-</details>
+**WhatsApp is in progress.** The planned private chat uses the same tools with a separate reader profile for briefings, story follows and checks on forwarded claims. Scheduled delivery comes later.
