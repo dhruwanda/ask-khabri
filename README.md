@@ -6,7 +6,7 @@ A personal news agent that builds a daily briefing readers can finish in the tim
 
 ![...](ask-khabri.png)
 
-After a successful user log-in, the Next.js app opens a Python-ranked briefing with zero model calls personalised to what is already known about the user. In chat, FastAPI identifies the reader from the session. A LangChain agent selects tools and uses their results to decide its next step. Python validates and executes each action. [Editable diagram](ask-khabri.drawio)
+After a successful user log-in, the Next.js app opens a Python-ranked briefing with zero model calls personalised to what is already known about the user. In chat, FastAPI identifies the reader from the session. A LangChain agent selects tools and uses their results to decide its next step. Python validates and executes each action.
 
 ## What's built so far
 
