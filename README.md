@@ -1,12 +1,12 @@
 # ask Khabri
 
-A personal news agent that helps readers stay informed, follow developments, verify claims and ask better questions — without turning news consumption into an endless feed.
+A personal news agent that helps readers stay informed, follow developments, verify claims and ask better questions, without turning news into an endless feed.
 
-[Live web prototype](https://ask-khabri.vercel.app) · Independent proof of concept for a news publisher, conceived with *The Indian Express* as the reference use case.
+[Live web prototype](https://ask-khabri.vercel.app) · Independent POC with *The Indian Express* as the reference use case.
 
 ## Why build a news agent?
 
-As AI assistants increasingly become a way for people to discover and consume news, there is an opportunity for publishers to rethink the experience of reading news itself, rather than merely introduce another way to summarise an article.
+As AI assistants increasingly become a way for people to discover and consume news, it presents an opportunity for news rooms to rethink the experience of reading news, rather than merely introduce another way to summarise an article.
 
 There is more news in a day than most people can keep up with. Yet a shorter summary alone does not necessarily leave someone better informed. A headline might report that pollution fell after traffic restrictions were introduced, while leaving unanswered how much of that improvement can actually be attributed to the restrictions. The most valuable part of journalism is often the question the reporter thought to ask, rather than the headline alone.
 
