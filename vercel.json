@@ -5,6 +5,7 @@
     "backend": { "root": "backend/", "framework": "fastapi", "entrypoint": "main:app" }
   },
   "rewrites": [
+    { "source": "/api/whatsapp", "destination": { "service": "backend" } },
     { "source": "/api/chat", "destination": { "service": "backend" } },
     { "source": "/api/check-claim", "destination": { "service": "backend" } },
     { "source": "/api/changes", "destination": { "service": "backend" } },
