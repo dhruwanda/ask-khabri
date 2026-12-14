@@ -1,5 +1,6 @@
 """Run against a disposable database with the two ie_mock installers applied."""
 
+import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -11,6 +12,9 @@ from fastapi.testclient import TestClient
 import psycopg
 
 from main import app
+from accounts import SESSION_COOKIE
+from news_agent import _context_signer
+from llm import settings_for
 from gateway import TestGateway, answer, calls
 from news_search import ArchiveSearch, search_archive
 
@@ -27,6 +31,20 @@ def assess(verdict, explanation, ids):
         {"claim_number": 1, "verdict": verdict, "explanation": explanation, "citations": ids}]}))
 
 
+class ModelSettingsTests(unittest.TestCase):
+    def test_renamed_settings_still_read_old_vercel_values(self):
+        for purpose, previous in [("keyword_extraction", "EXTRACT"), ("reasoning", "VERIFY")]:
+            with self.subTest(purpose=purpose), patch.dict(os.environ, {
+                "KHABRI_LLM_BASE_URL": "http://localhost",
+                f"KHABRI_{previous}_MODEL": "old-model",
+                f"KHABRI_{previous}_TIMEOUT": "25",
+            }, clear=True):
+                self.assertEqual(settings_for(purpose).model, "old-model")
+                os.environ[f"KHABRI_{purpose.upper()}_MODEL"] = "new-model"
+                self.assertEqual(settings_for(purpose).model, "new-model")
+                self.assertEqual(settings_for(purpose).timeout, 25)
+
+
 @unittest.skipUnless(TEST_DB, "Set KHABRI_TEST_DATABASE_URL to a disposable mock database.")
 class ReaderAgentTests(unittest.TestCase):
     @classmethod
@@ -34,7 +52,7 @@ class ReaderAgentTests(unittest.TestCase):
         cls.gateway = TestGateway()
         cls.env = patch.dict(os.environ, DATABASE_URL=TEST_DB, KHABRI_LLM_BASE_URL=cls.gateway.url,
                              KHABRI_LLM_API_KEY="test", KHABRI_CHAT_MODEL="simple-router",
-                             KHABRI_EXTRACT_MODEL="cheap-extractor", KHABRI_VERIFY_MODEL="evidence-model")
+                             KHABRI_KEYWORD_EXTRACTION_MODEL="cheap-extractor", KHABRI_REASONING_MODEL="evidence-model")
         cls.env.start()
 
     @classmethod
@@ -72,7 +90,7 @@ class ReaderAgentTests(unittest.TestCase):
     def edition(self, client=None):
         return (client or self.reader).post("/api/archive", json={"personal": True}).json()
 
-    def test_one_off_then_standing_and_isolated(self):
+    def test_five_today_or_every_day_only_changes_this_readers_settings(self):
         self.assertEqual(self.reader.put("/api/profile", json=BASE).status_code, 204)
         baseline = self.edition()
         self.assertEqual(len(baseline["cards"]), 3)
@@ -120,6 +138,27 @@ class ReaderAgentTests(unittest.TestCase):
                   context=ambiguous["context"])
         self.assertIn(slug, self.edition()["following"])
 
+    def test_new_prompt_gets_five_previous_messages_including_older_chats(self):
+        # Start with a conversation saved by the previous release.
+        old = _context_signer(self.reader.cookies[SESSION_COOKIE]).dumps({
+            "turns": [["First question", "First reply"], ["Second question", "Second reply"]]
+        })
+        third = self.chat("One story today", calls(("get_briefing", {"story_count": 1})),
+                          answer("Which desk next?"), context=old)
+        fourth = self.chat("Transport", answer("Which story?"), context=third["context"])
+        payload = json.loads(self.gateway.requests[-1]["messages"][1]["content"])
+        self.assertEqual(payload["current_request"], "Transport")
+        self.assertEqual(payload["recent"]["messages"], [
+            {"role": "assistant", "content": "First reply"},
+            {"role": "user", "content": "Second question"},
+            {"role": "assistant", "content": "Second reply"},
+            {"role": "user", "content": "One story today"},
+            {"role": "assistant", "content": "Which desk next?"},
+        ])
+        other, _ = self.signup()
+        self.chat("What did I ask earlier?", answer("Which story?"), client=other, context=fourth["context"])
+        self.assertFalse(json.loads(self.gateway.requests[-1]["messages"][1]["content"])["recent"])
+
     def test_material_update_after_follow_and_seen_cursor(self):
         self.reader.put("/api/profile", json={**BASE, "story_count": 5})
         self.chat("Follow this story", calls(("follow_story", {"story_slug": "air-quality"})), answer(),
@@ -144,6 +183,10 @@ class ReaderAgentTests(unittest.TestCase):
             self.assertEqual(self.edition()["following"]["air-quality"], cutoff)
             self.reader.post("/api/follows", json={"action": "seen", "story_slug": "air-quality", "article_slug": slug})
             self.assertFalse(self.reader.post("/api/changes", json={"story_slug": "air-quality"}).json()["articles"])
+            after_reading = self.chat("What changed since I last read the air-quality story?",
+                                      calls(("what_changed", {"story_slug": "air-quality"})), answer())
+            self.assertEqual(after_reading["results"][0]["articles"], [])
+            self.assertIn("no newer material update", after_reading["results"][0]["text"])
             seen = self.edition()
             self.assertEqual(seen["following"]["air-quality"], update["published_at"])
             self.assertFalse(any(c["ranking"]["followed_update"] for c in seen["cards"]))
@@ -253,7 +296,7 @@ class ReaderAgentTests(unittest.TestCase):
             self.gateway.queue.append(assess("supported", "The notice approves the counter. Counts are pending.", [slug+"#1"]))
             after = self.reader.post("/api/check-claim", json=args).json()
             self.assertEqual(after["findings"][0]["verdict"], "supported")
-            self.assertEqual([m["purpose"] for m in after["trace"]["models"]], ["verify"])
+            self.assertEqual([m["purpose"] for m in after["trace"]["models"]], ["reasoning"])
         finally:
             with psycopg.connect(TEST_DB) as conn:
                 conn.execute("DELETE FROM ie_mock.articles WHERE slug=%s", (slug,))
