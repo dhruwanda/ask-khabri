@@ -2,15 +2,15 @@
 
 [Open the web app](https://ask-khabri.vercel.app)
 
-I have five minutes to read the news. Whatâ€™s changed since I last checked? Why should it matter to me as a citizen? And how do I know when Iâ€™m done?
+I have five minutes to read the news. What's changed since I last checked? Why should it matter to me as a citizen? And how do I know when I'm done?
 
-I wanted there to be an end to the briefing. The last line is **â€œYouâ€™re caught up.â€** If I put my phone away feeling well informed and satisfied, Khabri has done its job. If Iâ€™m curious, I can still open the reporterâ€™s original piece.
+I wanted there to be an end to the briefing. The last line is **You're caught up.** If I put my phone away feeling well informed and satisfied, Khabri has done its job. If I'm curious, I can still open the reporter's original piece.
 
 I built this standalone prototype to show how a personal news agent could work within *The Indian Express* app. The mock newsroom archive has **25 articles across 11 developing stories**. All reporting and sources are fictional.
 
 ## Personal relevance along with editorial judgement
 
-I might read three articles on the railways today because I have a train to catch tomorrow. How much does that tell you about the news Iâ€™d like to read six months from now?
+I might read three articles on the railways today because I have a train to catch tomorrow. How much does that tell you about the news I'd like to read six months from now?
 
 **A reader should be able to explore a subject without accidentally training their future news feed.**
 
@@ -26,9 +26,9 @@ Transport is a **topic**. A change in catering rules on a train is a **story**. 
 
 **What else changed?** The weather station recorded faster winds. Traffic restrictions remained in place.
 
-**Can the city credit its restrictions for the fall?** The readings donâ€™t establish how much either factor contributed.
+**Can the city credit its restrictions for the fall?** The readings don't establish how much either factor contributed.
 
-Personalisation should help determine what deserves a readerâ€™s attention. Even in a two-line summary in plain language, Iâ€™d want that last qualification to survive.
+Personalisation should help determine what deserves a reader's attention. Even in a two-line summary in plain language, I'd want that last qualification to survive.
 
 Each article has three questions to ask, with answers linked to the dated passages and sources behind them.
 
@@ -57,7 +57,7 @@ The Next.js app sends the message to FastAPI. The backend identifies the reader 
 
 Groq hosts the open-weight models. GPT-OSS 20B handles chat and keyword extraction. GPT-OSS 120B compares the evidence. A request gets up to four model calls. **Tools used** shows the tool sequence, call count and time taken.
 
-The open article and up to five recent messages help resolve â€œthat storyâ€. Chat context expires after 30 minutes of inactivity. Signed-in readersâ€™ preferences and follows persist in PostgreSQL. Guest changes stay in the browser.
+The open article and up to five recent messages help resolve â€œthat storyâ€. Chat context expires after 30 minutes of inactivity. Signed-in readers' preferences and follows persist in PostgreSQL. Guest changes stay in the browser.
 
 </details>
 
@@ -81,23 +81,23 @@ I set up the `ie_mock` schema in PostgreSQL on Supabase. Each article is a short
 
 The Indian Express could build its own agent or make selected tools available to a personal agent like Hermes through a Model Context Protocol (MCP) server.
 
-I chose the **first-party approach** to keep the readerâ€™s relationship with the publication direct. The newsroom can present the reporting, evidence and corrections together. In production, an approved newsroom feed and the readerâ€™s subscription would govern access.
+I chose the **first-party approach** to keep the reader's relationship with the publication direct. The newsroom can present the reporting, evidence and corrections together. In production, an approved newsroom feed and the reader's subscription would govern access.
 
-The other approach got me thinking. **If my personal agent can ask the newspaper for news, could the newspaperâ€™s agent also ask mine what Iâ€™d like to read?**
+The other approach got me thinking. **If my personal agent can ask the newspaper for news, could the newspaper's agent also ask mine what I'd like to read?**
 
 I see three levels of personalisation.
 
 1. **Explicit, available today.** I choose my interests and can inspect and edit my standing instructions.
-2. **Behavioural.** Reading patterns and feedback could refine the ranking. Iâ€™d want to know whether I felt better informed. Time spent in the app is a poor proxy for that.
-3. **Cross-agent.** To help with a cold start, my assistant could suggest preferences when I sign up. Iâ€™d approve exactly what it shares.
+2. **Behavioural.** Reading patterns and feedback could refine the ranking. I'd want to know whether I felt better informed. Time spent in the app is a poor proxy for that.
+3. **Cross-agent.** To help with a cold start, my assistant could suggest preferences when I sign up. I'd approve exactly what it shares.
 
 Permission to retrieve reporting through MCP and permission to share reader preferences would be separate.
 
-**WhatsApp is a work in progress.** Iâ€™d like to request my briefing, follow a story or forward a claim for checking right where I received it. The plan is to reuse the same tools with a separate WhatsApp profile. The web app saves a preferred briefing time. Scheduled delivery is still to come.
+**WhatsApp is a work in progress.** I'd like to request my briefing, follow a story or forward a claim for checking right where I received it. The plan is to reuse the same tools with a separate WhatsApp profile. The web app saves a preferred briefing time. Scheduled delivery is still to come.
 
 ## Ideas I borrowed
 
-Faye Dâ€™Souzaâ€™s Beatroot News got me thinking about what matters to a citizen. Julie Youngâ€™s *Brain Rot Bot* gave me the idea of a briefing I could finish. Kashish Kapoorâ€™s FinanceRadar helped me think about grouping articles around a developing event.
+Faye D'Souza's Beatroot News got me thinking about what matters to a citizen. Julie Young's *Brain Rot Bot* gave me the idea of a briefing I could finish. Kashish Kapoor's FinanceRadar helped me think about grouping articles around a developing event.
 
 <details>
 <summary>Running locally</summary>
