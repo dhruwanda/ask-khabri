@@ -2,6 +2,7 @@
 
 from datetime import datetime, time, timezone
 from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
 
 import psycopg
 from psycopg.rows import dict_row
@@ -32,6 +33,10 @@ Topics = Annotated[list[str], Field(max_length=16)]
 
 class Arguments(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class ProfileQuery(Arguments):
+    section: Literal["overview", "preferences", "following", "reading_progress"] = "overview"
 
 
 class BriefingOptions(Arguments):
@@ -130,6 +135,63 @@ class ReaderActions:
         self.local_settings = local_settings if self.guest else None
         if self.local_settings:
             self.profile.update(profile_fields(self.local_settings))
+
+    def get_reader_profile(self, query):
+        """Describe the active reader using the same settings and follows as the app."""
+        section = query.section
+        profile = {"guest": self.guest}
+        lines = []
+        if section == "overview":
+            if self.guest:
+                lines.append("You're using the guest profile in this browser.")
+            else:
+                profile["username"] = self.reader_id
+                lines.append(f"You're signed in as {self.reader_id}.")
+
+        if section in ("overview", "preferences"):
+            settings = settings_from(self.profile)
+            saved = self.local_settings is not None if self.guest else self.profile["topics"] is not None
+            count = settings.story_count
+            if count is None:
+                limit = f"{settings.minutes} minute" if settings.minutes == 1 else f"{settings.minutes} minutes"
+            else:
+                limit = "1 story" if count == 1 else f"{count} stories"
+            profile["preferences"] = settings.model_dump(exclude={"minutes"} if count is not None else {"story_count"})
+            profile["preferences_saved"] = saved
+            if not saved:
+                lines.append("You're using the default briefing settings.")
+            lines.append(f"Your briefing is set to {limit} in {settings.level} language. "
+                         f"Your preferred briefing time is {settings.time}.")
+            if settings.topics:
+                lines.append("Your briefing topics include " + ", ".join(settings.topics) + ".")
+            else:
+                lines.append("You have no briefing topics selected.")
+
+        if section in ("overview", "following", "reading_progress"):
+            checkpoints = self.follows()
+            stories = []
+            if checkpoints:
+                with psycopg.connect(self.dsn, row_factory=dict_row, connect_timeout=10) as conn:
+                    stories = conn.execute("SELECT slug, title FROM ie_mock.stories WHERE slug=ANY(%s) "
+                                           "ORDER BY title, slug", (list(checkpoints),)).fetchall()
+            for story in stories:
+                story["last_seen_at"] = checkpoints[story["slug"]]
+            profile["followed_stories"] = stories
+            if section == "reading_progress" and stories:
+                for story in stories:
+                    seen = story["last_seen_at"]
+                    if seen:
+                        when = seen.astimezone(ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %H:%M IST")
+                        lines.append(f"Your reading checkpoint for “{story['title']}” is {when}.")
+                    else:
+                        lines.append(f"You have no reading checkpoint yet for “{story['title']}”.")
+            elif stories:
+                lines.append("You're following " + ", ".join(f"“{s['title']}”" for s in stories) + ".")
+            else:
+                lines.append("You aren't following any stories yet.")
+
+        # The frontend treats top-level preferences and following as writes to browser state.
+        return {"profile": profile, "text": " ".join(lines)}
 
     def get_briefing(self, options, *, catalogue=False):
         count = options.story_count if options.minutes is None else None
