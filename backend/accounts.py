@@ -107,6 +107,14 @@ def get_signed_in_profile(database_url, token):
         ).fetchone()
 
 
+def whatsapp_profile(connection, phone):
+    """Use only the signed sender's WhatsApp account. Keep contact details out of the profile."""
+    return connection.execute(
+        f"SELECT {_PROFILE_FIELDS} FROM ie_mock.readers r "
+        "WHERE r.channel = 'whatsapp' AND r.whatsapp_phone = %s", (phone,),
+    ).fetchone()
+
+
 def end_session(database_url, token):
     with psycopg.connect(database_url, connect_timeout=10) as connection:
         connection.execute(

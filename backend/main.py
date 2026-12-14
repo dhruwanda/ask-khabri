@@ -6,7 +6,7 @@ from os import getenv
 from typing import Annotated, Literal
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, BaseModel, Field
@@ -24,6 +24,7 @@ from news_search import ChangesQuery, read_article, read_passage, what_changed
 from reader_actions import (
     BriefingOptions, FollowAction, Level, Preferences, ReaderActions, Slug, TOPIC_TAGS,
 )
+from whatsapp import IncomingMessage, receive_whatsapp, verified_message
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -219,6 +220,11 @@ def chat(turn: ChatRequest, request: Request, response: Response):
     finally:
         trace = run.finish()
     return {**result, "trace": trace}
+
+
+@app.post("/api/whatsapp")
+def whatsapp(message: Annotated[IncomingMessage, Depends(verified_message)], tasks: BackgroundTasks):
+    return receive_whatsapp(database_url(), message, tasks)
 
 
 @app.post("/api/check-claim")

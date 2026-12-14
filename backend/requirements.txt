@@ -4,3 +4,4 @@ langchain-core>=1.2,<2
 langchain-openai>=1.1,<2
 itsdangerous>=2.2,<3
 cachetools>=5.5,<8
+twilio>=9.5,<10
