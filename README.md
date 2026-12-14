@@ -1,14 +1,12 @@
 # ask Khabri
 
-A personal news agent that builds a daily briefing readers can finish in the time they choose. Each story explains what changed, why it matters and what the reporting supports. The aim is for readers to leave feeling informed and satisfied.
-
-This first-party prototype for *The Indian Express* uses **25 fictional articles across 11 developing stories**. [Open the web app](https://ask-khabri.vercel.app)
+A personal news agent that builds a daily briefing readers can finish in the time they choose. The principal goal is for readers to leave feeling informed and being done for the day. To challenge and encourage curiosity, each news story comes with questions a reader should ask, including what changed, why it should matter and what the reporting supports. A prototype for *The Indian Express* uses **25 fictional articles across 11 developing stories**. [Live app](https://ask-khabri.vercel.app)
 
 ## Workflow
 
-![The daily briefing and chat use the same archive. The dotted branch shows the planned WhatsApp channel.](ask-khabri.png)
+![...](ask-khabri.png)
 
-The Next.js app opens a Python-ranked briefing with zero model calls. In chat, FastAPI identifies the reader from the session. A LangChain agent selects tools and uses their results to decide its next step. Python validates and executes each action. [Editable diagram](ask-khabri.drawio)
+After a successful user log-in, the Next.js app opens a Python-ranked briefing with zero model calls personalised to what is already known about the user. In chat, FastAPI identifies the reader from the session. A LangChain agent selects tools and uses their results to decide its next step. Python validates and executes each action. [Editable diagram](ask-khabri.drawio)
 
 ## What's built so far
 
