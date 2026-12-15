@@ -1,8 +1,8 @@
 # ask Khabri
 
-A personal news agent that helps readers stay informed, follow developments, verify claims and ask better questions — without turning news consumption into an endless feed.
+A personal news agent that helps readers stay informed, follow developments, verify claims and ask better questions, without turning news into an endless feed.
 
-[Live web prototype](https://ask-khabri.vercel.app) · Independent proof of concept, with *The Indian Express* as the reference use case.
+[Live web prototype](https://ask-khabri.vercel.app) · Independent POC, with *The Indian Express* as the reference use case.
 
 ## Why build a news agent?
 
@@ -11,9 +11,9 @@ As AI assistants change how people discover and consume news, publishers have an
 Khabri explores four broad objectives:
 
 - **Finite news consumption:** let readers choose a time or story limit and leave feeling informed and done for the day.
-- **Balanced personalisation:** accommodate individual interests without excluding important public-interest reporting or reinforcing existing biases.
-- **Curiosity and critical thinking:** help readers understand what changed, what the evidence establishes and what questions remain unanswered.
-- **Accessible, credible journalism:** adapt language complexity, preserve factual nuance and let readers investigate claims encountered beyond the news app.
+- **Balanced personalisation:** accommodate individual interests without excluding important public-interest reporting or reinforcing their existing biases.
+- **Curiosity and critical thinking:** help readers understand what changed, what the evidence establishes and what questions remain unanswered before they form a view.
+- **Accessible, credible journalism:** adapt language complexity, preserve factual nuance and let readers investigate claims they find beyond the news app.
 
 ## Two approaches to agentic news delivery
 
@@ -122,4 +122,6 @@ The [hosted demo](https://ask-khabri.vercel.app) is the easiest way to explore K
 
 ## Design influences
 
-[Julie Young's Brain Rot Bot](https://web.inma.org/blogs/young-audiences-initiative/post.cfm/in-the-age-of-agents-a-young-subscriber-built-her-own-news-bot) — finishable, reader-configured briefings; [Faye D'Souza on news selection](https://www.onmanorama.com/news/business/2026/02/26/faye-dsouza-digital-journalist-techspectations.html) — citizen relevance and editorial judgement; [FinanceRadar](https://financeradar.news/about) — grouping coverage into events and prioritising material developments.
+- [Julie Young's Brain Rot Bot](https://web.inma.org/blogs/young-audiences-initiative/post.cfm/in-the-age-of-agents-a-young-subscriber-built-her-own-news-bot): finite, reader-configured briefings, and implications of agent-based access to journalism.
+- [Faye D'Souza on news selection](https://www.onmanorama.com/news/business/2026/02/26/faye-dsouza-digital-journalist-techspectations.html): citizen relevance and editorial judgement, rather than seeking indefinite attention.
+- [FinanceRadar](https://financeradar.news/about): grouping repetitive coverage into developing events and ranking material updates.
