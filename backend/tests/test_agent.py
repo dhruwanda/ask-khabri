@@ -187,14 +187,25 @@ class ReaderAgentTests(unittest.TestCase):
         self.assertEqual(redirect["context"], coverage["context"])
 
         with patch("news_agent.search_archive", wraps=search_archive) as lookup:
-            metro = self.chat("Has the Delhi Metro announced a fare hike? Search for 'Delhi Metro' first, "
-                              "then try 'DMRC' if you find nothing.",
-                              calls(("search_archive", {"terms": ["Delhi Metro"], "fallback_terms": ["DMRC"]})),
-                              client=guest, guest={}, context=redirect["context"])
-        self.assertEqual([c.args[1].terms for c in lookup.call_args_list], [["Delhi Metro"], ["DMRC"]])
-        self.assertEqual([t["name"] for t in metro["trace"]["tools"]], ["search_archive", "search_archive"])
-        self.assertEqual(metro["reply"], missing["reply"])
-        self.assertFalse(metro["results"])
+            ward = self.chat("How much did Central Ward actually spend on road repairs?",
+                             calls(("search_archive", {"terms": ["Central Ward"]})),
+                             calls(("search_archive", {"terms": ["road repairs", "contractor payments"]})),
+                             answer("NOT_ESTABLISHED"), client=guest, guest={}, context=redirect["context"])
+        self.assertEqual([c.args[1].terms for c in lookup.call_args_list],
+                         [["Central Ward"], ["road repairs", "contractor payments"]])
+        # The model receives the allocation evidence before it requests payment records.
+        first = json.loads(self.gateway.requests[-2]["messages"][-1]["content"])
+        self.assertEqual({a["slug"] for a in first["articles"]}, {"funds-investigation", "funds-chart"})
+        self.assertIn("₹12 crore", str(first["articles"]))
+        self.assertIn("funds-investigation#2", str(first["articles"]))
+        self.assertTrue(first["can_search_again"])
+        second = json.loads(self.gateway.requests[-1]["messages"][-1]["content"])
+        self.assertEqual(second, {"articles": [], "can_search_again": False})
+        self.assertEqual(ward["trace"]["model_calls"], 3)
+        self.assertEqual([(t["name"], t["article_count"]) for t in ward["trace"]["tools"]],
+                         [("search_archive", 2), ("search_archive", 0)])
+        self.assertEqual(ward["reply"], missing["reply"])
+        self.assertFalse(ward["results"])
 
     def test_broadened_question_finds_related_flights_and_remembers_options(self):
         specific = self.chat("Why were IndiGo flights cancelled a few days ago?",
@@ -203,6 +214,7 @@ class ReaderAgentTests(unittest.TestCase):
         self.assertFalse(specific["results"])
         coverage = self.chat("Do you have any reporting on flights cancelled?",
                              calls(("search_archive", {"terms": ["flights cancelled"], "browse": True})),
+                             calls(("search_archive", {"terms": ["flights"]})),
                              answer("Here are the available articles."), context=specific["context"])
         self.assertEqual(len(coverage["trace"]["tools"]), 2)
         self.assertTrue(coverage["reply"].endswith("?"))
@@ -216,20 +228,54 @@ class ReaderAgentTests(unittest.TestCase):
         self.assertIn("Larkspur", next_turn["reply"])
         self.assertFalse(self.edition()["following"])
 
-    def test_search_retry_only_on_a_miss_and_preserves_the_cutoff(self):
+    def test_refinement_preserves_the_cutoff_and_browse_mode(self):
         result = self.chat("Show earlier coverage of the flight suspensions.",
-                           calls(("search_archive", {"terms": ["flights cancelled"], "fallback_terms": ["flights"],
+                           calls(("search_archive", {"terms": ["flights cancelled"],
                                                      "browse": True, "as_of": "2026-12-06T23:59:59+05:30"})),
+                           calls(("search_archive", {"terms": ["flights"]})),
                            answer("Would you like the refund options?"))
         self.assertEqual([a["slug"] for a in result["results"][0]["articles"]], ["airline-cuts"])
         self.assertEqual(result["reply"], "Would you like the refund options?")
+
+    def test_parallel_search_is_not_a_refinement(self):
         first = self.chat("Show reporting about Cloudbridge.",
-                          calls(("search_archive", {"terms": ["Cloudbridge"], "fallback_terms": ["aviation"],
-                                                    "browse": True})),
+                          calls(("search_archive", {"terms": ["Cloudbridge"], "browse": True}),
+                                ("search_archive", {"terms": ["aviation"]})),
                           answer("Two services were suspended. airline-cuts#1"))
         self.assertEqual(len(first["trace"]["tools"]), 1)
+        self.assertEqual(first["trace"]["tools"][0]["article_count"], 3)
         self.assertTrue(first["reply"].endswith("?"))
         self.assertIn("airline-cuts#1", first["reply"])
+
+    def test_reordered_keywords_are_not_a_new_search(self):
+        result = self.chat("How much was spent on road repairs?",
+                           calls(("search_archive", {"terms": ["Central Ward", "roads"]})),
+                           calls(("search_archive", {"terms": ["ROADS", "central ward"]})),
+                           answer("NOT_ESTABLISHED"))
+        self.assertEqual(len(result["trace"]["tools"]), 1)
+        self.assertIn("can’t establish", result["reply"])
+
+    def test_refinement_can_resolve_a_question_without_duplicate_cards(self):
+        result = self.chat("Which destination had a flight land after the route cuts?",
+                           calls(("search_archive", {"terms": ["suspended"]})),
+                           calls(("search_archive", {"terms": ["Cloudbridge"]})),
+                           answer("A flight landed at Larkspur. airline-restart#1"))
+        self.assertIn("Larkspur", result["reply"])
+        self.assertEqual(len(result["results"]), 1)
+        reports = result["results"][0]
+        self.assertEqual(sum(a["slug"] == "airline-cuts" for a in reports["articles"]), 1)
+        self.assertIn("airline-restart#1", {p["citation_id"] for p in reports["passages"]})
+        self.assertEqual(len({p["citation_id"] for p in reports["passages"]}), len(reports["passages"]))
+
+    def test_hinglish_request_and_standing_instruction(self):
+        self.reader.put("/api/profile", json=BASE)
+        once = self.chat("mujhe 5 stories hi chahiye", calls(("get_briefing", {"story_count": 5})), answer())
+        self.assertEqual(len(once["results"][0]["cards"]), 5)
+        self.assertEqual(len(self.edition()["cards"]), 3)
+        saved = self.chat("Ab se roz mujhe 5 stories hi chahiye",
+                          calls(("update_preferences", {"story_count": 5})), answer(), context=once["context"])
+        self.assertEqual(saved["results"][0]["preferences"]["storyCount"], 5)
+        self.assertEqual(len(self.edition()["cards"]), 5)
 
     def test_search_limit_applies_across_model_rounds(self):
         result = self.chat("What can we establish from the reports?",
@@ -438,6 +484,7 @@ class ReaderAgentTests(unittest.TestCase):
                            assess("contradicted", "New R10 bookings from 10 December can decline lunch.", ["meals-reversal#1"]))
         self.assertEqual(result["trace"]["model_calls"], 4)
         self.assertEqual([e["name"] for e in result["trace"]["tools"]].count("search_archive"), 2)
+        self.assertTrue(all("article_count" in e for e in result["trace"]["tools"] if e["name"] == "search_archive"))
         self.assertEqual(result["results"][0]["findings"][0]["sources"], ["meal-restoration"])
         before = search_archive(TEST_DB, ArchiveSearch(terms=["R10", "catering"], as_of="2026-12-09T23:59:59+05:30"))
         self.assertEqual({p["article_slug"] for p in before["passages"]}, {"meals-bundled"})
