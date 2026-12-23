@@ -2,16 +2,13 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, ArrowRight, ArrowUp, Bookmark, Bot, ChevronDown, CircleCheck, CirclePlay,
-  Compass, House, LayoutGrid, Plus, ShieldCheck, SlidersHorizontal, UserRound, X,
+  ArrowLeft, ArrowRight, ArrowUp, Bookmark, Bot, ChevronDown, CircleCheck,
+  Plus, ShieldCheck, SlidersHorizontal, UserRound, X,
 } from 'lucide-react';
 import { defaultPreferences } from './news';
 import { api, Session } from './session';
 import { CitedReply, reportDate, ToolResult, ToolTrace } from './agent-results';
 
-const tabs = [
-  ['Home', House], ['Media', CirclePlay], ['Discover', Compass], ['Sections', LayoutGrid],
-];
 const primaryTopics = ['India', 'Delhi', 'Economy', 'Civic', 'Sport', 'Science'];
 const extraTopics = ['World', 'Politics', 'Technology', 'Health', 'Climate', 'Education', 'Culture', 'Business', 'Law', 'Transport'];
 const localKey = 'ask-khabri-preview-v1';
@@ -83,7 +80,7 @@ function Composer({ onSend, options, hidden, busy }) {
         <label className="sr-only" htmlFor="ask-khabri-input">Ask a question</label>
         <input id="ask-khabri-input" maxLength={3200} ref={input} value={draft} onChange={(event) => setDraft(event.target.value)}
           onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} autoComplete="off"
-          placeholder="Ask me anything" />
+          placeholder="Ask about the news or your briefing" />
         <ComposerSuggestion key={JSON.stringify(options)} options={options}
           paused={hidden || focused || Boolean(draft)}
           onSelect={(question) => { setDraft(question); input.current?.focus(); }} />
@@ -160,7 +157,7 @@ function Preferences({ current, onSave, onCancel, saving, error }) {
           </select>
         </div>
         <div className="form-select">
-          <label htmlFor="delivery-time">Schedule briefing</label>
+          <label htmlFor="delivery-time">Preferred briefing time</label>
           <input id="delivery-time" type="time" required value={draft.time} onChange={(event) => set('time', event.target.value)} />
         </div>
         <div className="setup-form-actions">
@@ -520,7 +517,7 @@ function NewsApp({ profile, leave, signup }) {
                         <div className="kicker">TODAY</div>
                         <h1>{archiveAvailable ? 'Your daily brief is ready.' : archiveError ? 'Briefing unavailable.' : 'Preparing your briefing…'}</h1>
                         <p>{archiveAvailable
-                          ? `${storyLabel} · ${preferences.topics.length} topics · ${followedUpdates.length} new ${followedUpdates.length === 1 ? 'development' : 'developments'}`
+                          ? `${storyLabel} · ${preferences.topics.length} ${preferences.topics.length === 1 ? 'topic' : 'topics'} · ${followedUpdates.length} new ${followedUpdates.length === 1 ? 'development' : 'developments'}`
                           : archiveError}</p>
                         {archiveError && <button className="text-button retry-brief" onClick={() => setRefresh((value) => value + 1)}>Try again</button>}
                       </div>
@@ -666,9 +663,6 @@ function NewsApp({ profile, leave, signup }) {
 
         <Composer busy={chatBusy} onSend={send} options={orderedSuggestions} hidden={screen.view === 'check'} />
         <nav className="bottom-tabs" aria-label="Main navigation">
-          {tabs.map(([label, Icon]) => <button className="tab" key={label} type="button" disabled>
-            <Icon size={19} strokeWidth={1.8} /><span>{label}</span>
-          </button>)}
           <button className={screen.view === 'profile' ? 'tab selected' : 'tab'} type="button"
             aria-current={screen.view === 'profile' ? 'page' : undefined} onClick={() => go('profile')}>
             <UserRound size={19} strokeWidth={1.8} /><span>Profile</span>

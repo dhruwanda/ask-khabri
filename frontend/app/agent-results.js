@@ -52,8 +52,8 @@ export function ToolResult({ result, onOpen, onEvidence }) {
 export function ToolTrace({ trace }) {
   if (!trace) return null;
   return <details className="sources"><summary>Tools used</summary>
-    <small>{trace.model_calls} model calls · {(trace.latency_ms / 1000).toFixed(1)} s</small>
-    <p>{trace.tools.map(t => t.name).join(' → ') || 'Clarification'}</p>
+    <small>{trace.model_calls} model {trace.model_calls === 1 ? 'call' : 'calls'} · {(trace.latency_ms / 1000).toFixed(1)} s</small>
+    <p>{trace.tools.map(t => t.name).join(' → ') || 'No agent tools needed'}</p>
   </details>;
 }
 
