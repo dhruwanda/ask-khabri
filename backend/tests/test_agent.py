@@ -163,6 +163,94 @@ class ReaderAgentTests(unittest.TestCase):
         self.assertIn("Transport", result["results"][0]["preferences"]["topics"])
         self.assertIn("can’t establish", result["reply"])
 
+    def test_guest_interview_sequence(self):
+        guest = TestClient(app)
+        missing = self.chat("Is the Parliament session suspended for today?",
+                            calls(("search_archive", {"terms": ["Parliament"]})),
+                            answer("NOT_ESTABLISHED"), client=guest, guest={})
+        self.assertEqual(missing["reply"], "I can’t establish that from the reporting available to me.")
+        self.assertEqual(len(missing["trace"]["tools"]), 1)
+
+        coverage = self.chat("What reporting do you have on Cloudbridge flights?",
+                             calls(("search_archive", {"terms": ["Cloudbridge"], "browse": True})),
+                             answer("Would you like the route changes or the auditor’s findings?"),
+                             client=guest, guest={}, context=missing["context"])
+        self.assertIn("auditor’s findings?", coverage["reply"])
+        reports = coverage["results"][0]["articles"]
+        self.assertEqual({r["slug"] for r in reports}, {"airline-cuts", "airline-audit", "airline-restart"})
+        self.assertEqual({r["story_slug"] for r in reports}, {"airline"})
+
+        redirect = self.chat("What skills are tested in a PM interview?", answer("OUT_OF_SCOPE"),
+                             client=guest, guest={}, context=coverage["context"])
+        self.assertEqual(redirect["trace"]["model_calls"], 1)
+        self.assertEqual(redirect["trace"]["tools"], [])
+        self.assertEqual(redirect["context"], coverage["context"])
+
+        with patch("news_agent.search_archive", wraps=search_archive) as lookup:
+            metro = self.chat("Has the Delhi Metro announced a fare hike? Search for 'Delhi Metro' first, "
+                              "then try 'DMRC' if you find nothing.",
+                              calls(("search_archive", {"terms": ["Delhi Metro"], "fallback_terms": ["DMRC"]})),
+                              client=guest, guest={}, context=redirect["context"])
+        self.assertEqual([c.args[1].terms for c in lookup.call_args_list], [["Delhi Metro"], ["DMRC"]])
+        self.assertEqual([t["name"] for t in metro["trace"]["tools"]], ["search_archive", "search_archive"])
+        self.assertEqual(metro["reply"], missing["reply"])
+        self.assertFalse(metro["results"])
+
+    def test_broadened_question_finds_related_flights_and_remembers_options(self):
+        specific = self.chat("Why were IndiGo flights cancelled a few days ago?",
+                             calls(("search_archive", {"terms": ["IndiGo", "flights"]})),
+                             answer("NOT_ESTABLISHED"))
+        self.assertFalse(specific["results"])
+        coverage = self.chat("Do you have any reporting on flights cancelled?",
+                             calls(("search_archive", {"terms": ["flights cancelled"], "browse": True})),
+                             answer("Here are the available articles."), context=specific["context"])
+        self.assertEqual(len(coverage["trace"]["tools"]), 2)
+        self.assertTrue(coverage["reply"].endswith("?"))
+        reports = coverage["results"][0]["articles"]
+        self.assertEqual({r["slug"] for r in reports}, {"airline-cuts", "airline-restart"})
+        next_turn = self.chat("Which route restarted?",
+                              calls(("search_archive", {"story_slug": "airline"})),
+                              answer("A flight landed at Larkspur. airline-restart#1"), context=coverage["context"])
+        previous = json.loads(self.gateway.requests[-2]["messages"][1]["content"])["recent"]
+        self.assertIn(reports[0]["headline"], previous["messages"][-1]["content"])
+        self.assertIn("Larkspur", next_turn["reply"])
+        self.assertFalse(self.edition()["following"])
+
+    def test_search_retry_only_on_a_miss_and_preserves_the_cutoff(self):
+        result = self.chat("Show earlier coverage of the flight suspensions.",
+                           calls(("search_archive", {"terms": ["flights cancelled"], "fallback_terms": ["flights"],
+                                                     "browse": True, "as_of": "2026-12-06T23:59:59+05:30"})),
+                           answer("Would you like the refund options?"))
+        self.assertEqual([a["slug"] for a in result["results"][0]["articles"]], ["airline-cuts"])
+        self.assertEqual(result["reply"], "Would you like the refund options?")
+        first = self.chat("Show reporting about Cloudbridge.",
+                          calls(("search_archive", {"terms": ["Cloudbridge"], "fallback_terms": ["aviation"],
+                                                    "browse": True})),
+                          answer("Two services were suspended. airline-cuts#1"))
+        self.assertEqual(len(first["trace"]["tools"]), 1)
+        self.assertTrue(first["reply"].endswith("?"))
+        self.assertIn("airline-cuts#1", first["reply"])
+
+    def test_search_limit_applies_across_model_rounds(self):
+        result = self.chat("What can we establish from the reports?",
+                           calls(("search_archive", {"terms": ["Cloudbridge"]})),
+                           calls(("search_archive", {"terms": ["Larkspur"]})),
+                           calls(("search_archive", {"terms": ["Millhaven"]})))
+        self.assertEqual([t["name"] for t in result["trace"]["tools"]], ["search_archive", "search_archive"])
+        self.assertTrue(result["reply"])
+
+    def test_browsing_does_not_authorise_an_invented_answer_or_citation(self):
+        invalid = self.chat("What coverage is there about flights?",
+                            calls(("search_archive", {"terms": ["flights"], "browse": True})),
+                            answer("All services were cancelled. airline-cuts#999 Would you like to know why?"))
+        self.assertFalse(invalid["results"])
+        self.assertIn("can’t establish", invalid["reply"])
+        uncited = self.chat("Do you have any reporting about flights?",
+                            calls(("search_archive", {"terms": ["flights"], "browse": True})),
+                            answer("All flights were cancelled. Why?"))
+        self.assertNotIn("All flights", uncited["reply"])
+        self.assertTrue(uncited["reply"].endswith("?"))
+
     def test_five_today_or_every_day_only_changes_this_readers_settings(self):
         self.assertEqual(self.reader.put("/api/profile", json=BASE).status_code, 204)
         baseline = self.edition()
