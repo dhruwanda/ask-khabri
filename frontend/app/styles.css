@@ -204,6 +204,9 @@ details p { color: var(--muted); padding-top: 7px; }
 .user-bubble { justify-self: end; background: #f0ece6; }
 .reply-bubble { background: #faf6ef; border: 1px solid var(--line); }
 .reply-bubble .text-button { margin-top: 6px; }
+.cited-reply { white-space: pre-line; }
+.citation { background: none; border: 0; color: var(--accent); padding: 0 3px; font-size: .85em; font-weight: 600; vertical-align: super; }
+.citation:hover, .citation:focus-visible { text-decoration: underline; }
 .check-form { display: grid; justify-items: start; gap: 10px; margin-top: 16px; }
 .check-form textarea { resize: vertical; width: 100%; border: 1px solid #ded4c7; border-radius: 8px; background: #fff; padding: 10px; }
 .upload { cursor: pointer; position: relative; }

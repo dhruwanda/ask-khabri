@@ -10,9 +10,21 @@ export function reportDate(value) {
 
 export function CitedReply({ message, onOpen }) {
   const sources = new Map((message.results ?? []).flatMap(r => r.passages ?? []).map(p => [p.citation_id, p]));
-  return <p>{message.reply.split(/([a-z0-9-]+#\d+)/g).map((part, i) => sources.has(part)
-    ? <button className="text-button" key={i} onClick={() => onOpen(sources.get(part))}>{part}</button>
-    : part)}</p>;
+  const numbers = new Map();
+  // Keep ids for opening the correct passage, even when two articles both cite passage 1.
+  const plain = message.reply.replace(/\*\*/g, '')
+    .replace(/[【\[]\s*([a-z0-9-]+#\d+(?:\s*[,;]\s*[a-z0-9-]+#\d+)*)\s*[】\]]/g, '$1')
+    .replace(/\s+([,.!?])/g, '$1');
+  return <p className="cited-reply">{plain.split(/([a-z0-9-]+#\d+)/g).map((part, i) => {
+    if (i % 2 === 0) return part;
+    const passage = sources.get(part);
+    if (!passage) return null;
+    if (!numbers.has(part)) numbers.set(part, numbers.size + 1);
+    const number = numbers.get(part);
+    const label = 'Source ' + number + ', ' + passage.headline + ', passage ' + passage.position;
+    return <button className="citation" type="button" key={i} title={label} aria-label={label}
+      onClick={() => onOpen(passage)}>[{number}]</button>;
+  })}</p>;
 }
 
 function PassageLink({ passage, onOpen }) {
