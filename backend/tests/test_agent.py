@@ -90,6 +90,79 @@ class ReaderAgentTests(unittest.TestCase):
     def edition(self, client=None):
         return (client or self.reader).post("/api/archive", json={"personal": True}).json()
 
+    def test_scope_decision_uses_the_existing_model_call(self):
+        for prompt in ("How do I build an AI agent?", "PM jobs ke liye kya skils chahiye?"):
+            with self.subTest(prompt=prompt):
+                result = self.chat(prompt, answer("OUT_OF_SCOPE"))
+                messages = self.gateway.requests[-1]["messages"]
+                self.assertIn("OUT_OF_SCOPE", messages[0]["content"])
+                self.assertEqual(json.loads(messages[1]["content"])["current_request"], prompt)
+                self.assertEqual(result["trace"]["model_calls"], 1)
+                self.assertEqual(result["trace"]["tools"], [])
+                self.assertIn("news", result["reply"])
+                self.assertIsNone(result["context"])
+        self.assertIsNone(self.reader.get("/api/session").json()["preferences"])
+
+    def test_redirect_keeps_the_previous_story_in_context(self):
+        first = self.chat("Tell me about Nayanpur air quality",
+                          calls(("search_archive", {"terms": ["air quality"]})),
+                          answer("The index fell from 278 to 172. air-wind#1"))
+        self.assertIn("air-wind#1", first["reply"])
+        redirect = self.chat("How to bld an AI agnt?", answer("OUT_OF_SCOPE"), context=first["context"])
+        self.assertEqual(redirect["context"], first["context"])
+        follow = self.chat("Follow that story", calls(("follow_story", {"story_slug": "air-quality"})),
+                           answer(), context=redirect["context"])
+        self.assertEqual(follow["results"][0]["status"], "following")
+        self.assertIn("air-quality", self.edition()["following"])
+
+    def test_guest_news_question_searches_before_abstaining(self):
+        guest = TestClient(app)
+        question = "Is the Parliament session today suspended?"
+        # An empty search cannot support a yes, even if the model tries to supply one.
+        missing = self.chat(question, calls(("search_archive", {"terms": ["Parliament"]})),
+                            answer("Yes, it was suspended."), client=guest, guest={})
+        self.assertEqual(missing["trace"]["model_calls"], 2)
+        self.assertEqual([t["name"] for t in missing["trace"]["tools"]], ["search_archive"])
+        self.assertEqual(missing["reply"], "I can’t establish that from the reporting available to me.")
+        self.assertFalse(missing["results"])
+
+        # The word “suspended” also occurs in a story about flights.
+        unrelated = self.chat(question, calls(("search_archive", {"terms": ["Parliament", "suspended"]})),
+                              answer("NOT_ESTABLISHED"), client=guest, guest={})
+        self.assertIn("airline-cuts", self.gateway.requests[-1]["messages"][-1]["content"])
+        self.assertEqual(unrelated["reply"], missing["reply"])
+        self.assertFalse(unrelated["results"])
+
+    def test_unrelated_search_hit_is_not_a_reason_to_ask_for_a_country(self):
+        result = self.chat("Is the Parliament session for tomorrow suspended?",
+                           calls(("search_archive", {"terms": ["Parliament"]})),
+                           calls(("search_archive", {"terms": ["suspended"]})),
+                           answer("Which country's parliament do you mean?"))
+        self.assertIn("airline-cuts", self.gateway.requests[-1]["messages"][-1]["content"])
+        self.assertEqual(result["reply"], "I can’t establish that from the reporting available to me.")
+        self.assertFalse(result["results"])
+        context = _context_signer(self.reader.cookies[SESSION_COOKIE]).loads(result["context"])
+        self.assertFalse(context["choices"])
+
+    def test_repeated_searches_never_leave_an_empty_answer(self):
+        question = "Is the Parliament session for tomorrow suspended?"
+        for terms in (["Parliament", "Lok Sabha"], ["suspended", "Parliament", "Lok Sabha"],
+                      ["Parliament", "Parliament"]):
+            with self.subTest(terms=terms):
+                result = self.chat(question, *(calls(("search_archive", {"terms": [t]})) for t in terms))
+                self.assertEqual(result["trace"]["model_calls"], len(terms))
+                self.assertEqual(result["reply"], "I can’t establish that from the reporting available to me.")
+                self.assertFalse(result["results"])
+
+    def test_missing_evidence_does_not_hide_saved_preferences(self):
+        result = self.chat("Add Transport and tell me what the PM said about jobs.",
+                           calls(("update_preferences", {"add_topics": ["Transport"]}),
+                                 ("search_archive", {"terms": ["Prime Minister", "jobs"]})),
+                           answer("NOT_ESTABLISHED"))
+        self.assertEqual([r["tool"] for r in result["results"]], ["update_preferences"])
+        self.assertIn("Transport", result["results"][0]["preferences"]["topics"])
+        self.assertIn("can’t establish", result["reply"])
+
     def test_five_today_or_every_day_only_changes_this_readers_settings(self):
         self.assertEqual(self.reader.put("/api/profile", json=BASE).status_code, 204)
         baseline = self.edition()
