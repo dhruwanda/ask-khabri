@@ -160,7 +160,7 @@ class ModelRun:
         self.tools.append(event)
         started = monotonic()
         try:
-            yield
+            yield event
         except Exception:
             event["status"] = "error"
             raise

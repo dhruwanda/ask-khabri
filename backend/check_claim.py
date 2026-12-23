@@ -81,8 +81,9 @@ def check_claim(reader, request, run):
     terms = plan.terms
     cutoff = request.as_of or plan.as_of
     for attempt in range(2):
-        with run.tool("search_archive"):
+        with run.tool("search_archive") as event:
             hits = search_archive(reader.dsn, ArchiveSearch(terms=terms, as_of=cutoff))
+            event["article_count"] = len(hits["articles"])
         articles.update((a["slug"], a) for a in hits["articles"])
         passages.update((p["citation_id"], p) for p in hits["passages"])
         can_refine = attempt == 0 and len(run.calls) + 1 < MAX_MODEL_CALLS
