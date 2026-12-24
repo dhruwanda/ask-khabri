@@ -115,6 +115,56 @@ class ReaderAgentTests(unittest.TestCase):
         self.assertEqual(follow["results"][0]["status"], "following")
         self.assertIn("air-quality", self.edition()["following"])
 
+    def test_topic_update_shows_the_reports_even_if_the_model_abstains(self):
+        guest = TestClient(app)
+        for args in ({"terms": ["air quality"]}, {"terms": ["air pollution"], "browse": True},
+                     {"terms": ["air", "pollution"]}):
+            with self.subTest(args=args):
+                result = self.chat("any update on air pollution?", calls(("search_archive", args)),
+                                   answer("NOT_ESTABLISHED"), client=guest, guest={})
+                self.assertTrue(result["reply"].endswith("?"))
+                self.assertIn("Nayanpur", result["reply"])
+                self.assertEqual(len(result["trace"]["tools"]), 1)
+                reports = result["results"][0]
+                self.assertEqual({a["slug"] for a in reports["articles"]},
+                                 {"air-wind", "air-context", "air-dirty-day"})
+                # The newer context piece is not a new air reading.
+                self.assertEqual(reports["articles"][0]["slug"], "air-wind")
+                self.assertIn("air-wind#1", {p["citation_id"] for p in reports["passages"]})
+                self.assertTrue(reports["show_summaries"])
+
+    def test_refined_topic_search_excludes_unrelated_reports(self):
+        result = self.chat("Any updates on Nayanpur air pollution?",
+                           calls(("search_archive", {"terms": ["air quality"]})),
+                           calls(("search_archive", {"terms": ["flights"]})), answer("NOT_ESTABLISHED"))
+        self.assertEqual(len(result["trace"]["tools"]), 2)
+        self.assertTrue(result["reply"].endswith("?"))
+        self.assertEqual({a["story_slug"] for a in result["results"][0]["articles"]}, {"air-quality"})
+        self.assertEqual({p["story_slug"] for p in result["results"][0]["passages"]}, {"air-quality"})
+
+    def test_topic_match_does_not_prove_a_cause_date_or_different_location(self):
+        for question in ("Did restrictions cause the drop in air pollution?",
+                         "Any update on air pollution in Mumbai?", "Did air quality improve today?"):
+            with self.subTest(question=question):
+                result = self.chat(question, calls(("search_archive", {"terms": ["air quality"], "browse": True})),
+                                   answer("NOT_ESTABLISHED"))
+                self.assertGreater(result["trace"]["tools"][0]["article_count"], 0)
+                self.assertIn("can’t establish", result["reply"])
+                self.assertFalse(result["results"])
+
+    def test_topic_browse_preserves_citations_and_rejects_invalid_ones(self):
+        search = calls(("search_archive", {"terms": ["air quality"], "browse": True}))
+        result = self.chat("Latest air pollution news", search,
+                           answer("The noon index fell to 172. air-wind#1"))
+        self.assertIn("air-wind#1", result["reply"])
+        self.assertTrue(result["reply"].endswith("?"))
+        follow = self.chat("Follow this story", calls(("follow_story", {"story_slug": "air-quality"})),
+                           answer(), context=result["context"])
+        self.assertEqual(follow["results"][0]["status"], "following")
+        invalid = self.chat("Any update on air pollution?", search, answer("It fell to zero. air-wind#999"))
+        self.assertFalse(invalid["results"])
+        self.assertIn("can’t establish", invalid["reply"])
+
     def test_guest_news_question_searches_before_abstaining(self):
         guest = TestClient(app)
         question = "Is the Parliament session today suspended?"
@@ -432,10 +482,23 @@ class ReaderAgentTests(unittest.TestCase):
             update = next(c for c in edition["cards"] if c["slug"] == slug)
             self.assertTrue(update["ranking"]["reserved_follow_slot"])
             self.assertTrue(update["ranking"]["followed_update"])
+            latest = self.chat("Any update on air pollution?",
+                               calls(("search_archive", {"terms": ["air pollution"]})), answer("NOT_ESTABLISHED"))
+            self.assertEqual(latest["results"][0]["articles"][0]["slug"], slug)
+            self.assertIn("pending", latest["results"][0]["articles"][0]["summary"])
+            self.assertIn(slug + "#1", {p["citation_id"] for p in latest["results"][0]["passages"]})
             changed = self.chat("What changed here?", calls(("what_changed", {"story_slug": "air-quality"})),
                                 answer(), open_article="air-wind")["results"][0]
             self.assertEqual([a["slug"] for a in changed["articles"]], [slug])
             self.assertEqual(changed["passages"][0]["citation_id"], slug + "#1")
+            other = self.chat("Show me Cloudbridge coverage.",
+                              calls(("search_archive", {"terms": ["Cloudbridge"], "browse": True})),
+                              answer("Which flight report?"))
+            explicit = self.chat("What changed in the Nayanpur air quality story since I last read it?",
+                                 calls(("what_changed", {"story_slug": "air-quality"})),
+                                 answer("NOT_ESTABLISHED"), context=other["context"])
+            self.assertEqual(explicit["results"], [changed])
+            self.assertNotIn("can’t establish", explicit["reply"])
             direct = self.reader.post("/api/changes", json={"story_slug": "air-quality"})
             self.assertEqual(direct.json()["articles"], changed["articles"])
             self.assertEqual(self.edition()["following"]["air-quality"], cutoff)
@@ -445,6 +508,14 @@ class ReaderAgentTests(unittest.TestCase):
                                       calls(("what_changed", {"story_slug": "air-quality"})), answer())
             self.assertEqual(after_reading["results"][0]["articles"], [])
             self.assertIn("no newer material update", after_reading["results"][0]["text"])
+            resolved = self.chat("What changed since I last read the air pollution story?",
+                                 calls(("search_archive", {"terms": ["air quality"]})),
+                                 calls(("what_changed", {"story_slug": "air-quality"})), answer())
+            self.assertEqual(resolved["results"], after_reading["results"])
+            # Broad news searches still show the update after the reader opens it.
+            broad = self.chat("Latest air quality news", calls(("search_archive", {"terms": ["air quality"]})),
+                              answer("NOT_ESTABLISHED"), context=after_reading["context"])
+            self.assertEqual(broad["results"][0]["articles"][0]["slug"], slug)
             seen = self.edition()
             self.assertEqual(seen["following"]["air-quality"], update["published_at"])
             self.assertFalse(any(c["ranking"]["followed_update"] for c in seen["cards"]))
