@@ -66,8 +66,12 @@ On an empty search, retry only for a useful alternative such as a shorter phrase
 If a multiword phrase misses broad coverage, try the main subject alone.
 If the subject is absent or the evidence is still insufficient, return only NOT_ESTABLISHED.
 
-For "what coverage do you have?", a broad topic or a request to choose between reports, set
-browse=true. A reader can broaden a previous question beyond a particular company or date.
+For broad news or "any update on [topic]?", use search_archive with browse=true. Show the latest
+available update or correction first, even if already read. Air pollution is indexed as air quality.
+Do not require a new event today. Only set as_of for an explicit historical cutoff. Use what_changed
+for changes since reading, following or a date. Prefer the matching followed story slug when known.
+For "what coverage do you have?" or a choice between reports, also set browse=true.
+A reader can broaden a previous question beyond a particular company or date.
 Related reporting may use different words. Describe what it actually covers and ask one short
 question about the available options. You may ask a standalone follow-up without a citation.
 Use the recent options to interpret the reader's reply.
@@ -125,6 +129,28 @@ def _words(text):
     return " " + " ".join(re.findall(r"\w+", text.casefold().replace("_", " "))) + " "
 
 
+def _coverage_subject(message):
+    """Remove browsing words only. Dates, locations and claims must still match."""
+    words = _words(message).replace(" air pollution ", " air quality ").replace(" aqi ", " air quality ")
+    fillers = {"any", "latest", "recent", "most", "news", "coverage", "update", "updates",
+               "on", "about", "the", "what", "s", "are", "is", "there", "please", "in"}
+    return " ".join(w for w in words.split() if w not in fillers)
+
+
+def _topic_reports(found, topic):
+    """A shared keyword alone isn't enough to offer stories when the model abstains."""
+    # Allow the place first or last, e.g. "Nayanpur air quality" and "air quality in Nayanpur".
+    words = sorted(topic.split())
+    matches = [a for a in found["articles"] if words == sorted(_words(a["story_slug"]).split())
+               or words == sorted(_coverage_subject(a["story_title"]).split())]
+    if not matches:
+        return found
+    matches.sort(key=lambda a: (a["role"] in ("update", "correction"), a["published_at"]), reverse=True)
+    slugs = {a["slug"] for a in matches}
+    return {"articles": matches, "matched_topic": matches[0]["story_title"],
+            "passages": [p for p in found["passages"] if p["article_slug"] in slugs]}
+
+
 class Conversation:
     def __init__(self, reader, request, prior):
         self.reader = reader
@@ -152,13 +178,21 @@ class Conversation:
                     {_words(t) for t in args.terms} == {_words(t) for t in first.terms}):
                 return {"status": "lookup", "text": "Already searched. Use different terms or answer from the evidence."}
 
+        topic = _coverage_subject(self.request.message) if not (args.as_of or args.level) else ""
+        # Prefer a complete tag over isolated words such as "air", which also matches airlines.
+        if (not self.searches and " " in topic and any(topic.replace(" ", "-") in tags for tags in TOPIC_TAGS.values())
+                and (not args.story_slug or _words(args.story_slug).strip() == topic)):
+            args = args.model_copy(update={"terms": [topic]})
+
         with run.tool("search_archive") as event:
             found = search_archive(self.reader.dsn, args, self.reader.profile["reading_level"])
+            if topic:
+                found = _topic_reports(found, topic)
             event["article_count"] = len(found["articles"])
         self.searches.append(args)
         if found["articles"]:
             self.candidates = story_choices(found["articles"])
-        return {**found, "browse": args.browse, "show_summaries": args.level is not None}
+        return {**found, "browse": args.browse or "matched_topic" in found, "show_summaries": args.level is not None}
 
     def resolve(self, slug):
         if self.opened and slug == self.opened["slug"]:
@@ -196,8 +230,8 @@ class Conversation:
         if name == "search_archive":
             return self.search(args, run)
         if (name == "what_changed" and args.story_slug in self.followed
-                and (len(self.followed) == 1 or _words(args.story_slug) in _words(self.request.message))
-                and not (self.candidates or self.opened or self.prior.get("choices"))):
+                and (_words(args.story_slug) in _words(self.request.message) or
+                     (len(self.followed) == 1 and not (self.candidates or self.opened or self.prior.get("choices"))))):
             return what_changed(self.reader, args)
         title, clarification = self.resolve(args.story_slug)
         if clarification:
@@ -244,9 +278,18 @@ def archive_reply(content, searches):
     """Questions can clarify a choice. Factual answers still require a returned passage."""
     evidence = {p["citation_id"] for result in searches for p in result["passages"]}
     cited = set(re.findall(r"[a-z0-9-]+#\d+", content))
-    if content == "NOT_ESTABLISHED" or not evidence or cited - evidence:
+    if not evidence or cited - evidence:
         return NOT_ESTABLISHED
 
+    if content in ("", "NOT_ESTABLISHED", NOT_ESTABLISHED):
+        for result in searches:
+            if result.get("matched_topic") and result["passages"]:
+                result["show_summaries"] = True
+                title = result["matched_topic"]
+                if len(result["articles"]) == 1:
+                    return f"Would you like to read the report on “{title}”?"
+                return f"Which report on “{title}” would you like to explore?"
+        return NOT_ESTABLISHED
     articles = {a["slug"] for result in searches for a in result["articles"]}
     browsing = any(result["browse"] for result in searches)
     question = content.endswith("?")
@@ -332,16 +375,24 @@ def chat_turn(reader, request, session_key, run):
             raise
         reply = ("The database could not finish this turn." if isinstance(exc, psycopg.Error) else str(exc))
     visible = [r for r in turn.results if r.get("status") != "lookup"]
+    # If a search just identified the followed story, show the actual changes, not its old coverage.
+    if (visible and visible[-1]["tool"] == "what_changed" and "since" in visible[-1]
+            and all(r["tool"] == "search_archive" for r in visible[:-1]) and reply in ("", NOT_ESTABLISHED)):
+        visible = [visible[-1]]
+        reply = ""
     # Repeated searches can exhaust the loop without producing an answer.
     if not reply and visible and all(r["tool"] == "search_archive" and "articles" in r for r in visible):
         if not any(r["show_summaries"] and r["articles"] for r in visible):
-            reply = NOT_ESTABLISHED
+            reply = archive_reply("", visible)
     if reply == NOT_ESTABLISHED:
         # Keep any reader actions, but don't show unrelated headlines or remember them as choices.
         visible = [r for r in visible if r["tool"] != "search_archive"]
-    elif len(turn.searches) == 2:
+    if any(r.get("matched_topic") and r["show_summaries"] for r in visible):
+        # A second search on a stray keyword must not add other stories to a topic fallback.
+        visible = [r for r in visible if r["tool"] != "search_archive" or r.get("matched_topic")]
+    searches = [r for r in visible if r["tool"] == "search_archive" and "articles" in r]
+    if len(searches) == 2:
         # Two searches can return the same report. Show it once, keeping all cited passages.
-        searches = [r for r in visible if r["tool"] == "search_archive" and "articles" in r]
         first, second = searches
         for key, identifier in (("articles", "slug"), ("passages", "citation_id")):
             first[key] = list({item[identifier]: item for result in searches for item in result[key]}.values())
