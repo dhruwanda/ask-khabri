@@ -273,6 +273,6 @@ details p { color: var(--muted); padding-top: 7px; }
 .sources { margin-top: .6rem; font-size: .85rem; }
 .sources summary { cursor: pointer; }
 .cited-passage { padding: .8rem 1rem; border-left: 3px solid currentColor; }
-.cited-passage blockquote { margin: .4rem 0; font-style: italic; }
+.cited-passage blockquote { margin: 0 0 .4rem; font-style: italic; }
 .evidence { margin: .5rem 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
 .evidence li { margin: .25rem 0; }
