@@ -15,7 +15,7 @@ from psycopg.rows import dict_row
 from .ranking import MAX_CANDIDATES, Article, Mode, Reader, rank_cards
 
 _PROFILE_SQL = """
-SELECT r.reading_level, r.briefing_minutes, r.last_visit_at,
+SELECT r.reading_level, r.briefing_minutes, r.last_visit_at, r.topics,
        ARRAY(SELECT t.tag FROM ie_mock.reader_interests_v3 t WHERE t.reader_id = r.reader_id) AS preferred_tags
 FROM ie_mock.readers_v3 AS r
 WHERE r.reader_id = %s
@@ -112,6 +112,7 @@ def load_feed(
     story_count: int | None = None,
     previous_visit: datetime | None = None,
     preferred_tags: frozenset[str] | None = None,
+    preferred_topics: list[str] | None = None,
     reading_level: str | None = None,
     followed_stories: dict[str, datetime | None] | None = None,
     include_catalogue: bool = False,
@@ -135,7 +136,9 @@ def load_feed(
     reader = Reader(frozenset(profile["preferred_tags"]) if preferred_tags is None else preferred_tags,
                     reading_level or profile["reading_level"],
                     profile["briefing_minutes"], previous_visit or profile["last_visit_at"],
-                    followed_stories)
+                    followed_stories,
+                    # Sections share the names of the broad topics, so an Economy article matches Economy.
+                    frozenset((profile["topics"] if preferred_tags is None else preferred_topics) or ()))
     rows_by_slug = {row["slug"]: row for row in rows}
     articles = [
         Article(row["slug"], row["story_slug"], row["section"], row["published_at"],
@@ -173,7 +176,6 @@ def load_feed(
                 "score": result.score,
                 "editorial_priority": article.editorial_priority,
                 "recency_points": result.recency_points,
-                "new_since_visit": result.new_since_visit,
                 "matching_interest": result.matching_interest,
                 "followed_update": result.followed_update,
                 "reserved_follow_slot": result.reserved_follow_slot,

@@ -1,6 +1,7 @@
 """Dated reporting from the private demo archive. All searches are read-only."""
 
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 import psycopg
 from psycopg.rows import dict_row
@@ -190,7 +191,20 @@ def what_changed(reader, request):
             ORDER BY t.published_at DESC,t.article_slug LIMIT 12
         """, (reader.profile["reading_level"], request.story_slug, cutoff)).fetchall()
         passages = passages_for(conn, articles, None, each=2)
-    text = ("Material developments since your cutoff." if articles
-            else "The demo archive has no newer material update or correction for this story.")
-    return {"text": text, "since": cutoff, "articles": articles, "passages": passages}
+        latest = None if articles else conn.execute("""
+            SELECT a.slug, a.story_slug, s.title AS story_title, a.card_headline AS headline,
+                   a.summaries ->> %s AS summary, a.published_at, a.role
+            FROM ie_mock.articles_v3 a JOIN ie_mock.stories_v3 s ON s.slug=a.story_slug
+            WHERE a.story_slug=%s AND coalesce(a.revised_at,a.published_at)<=now()
+            ORDER BY a.published_at DESC,a.slug LIMIT 1
+        """, (reader.profile["reading_level"], request.story_slug)).fetchone()
+    result = {"text": "Material developments since your cutoff.", "since": cutoff, "articles": articles,
+              "passages": passages}
+    if not articles:
+        result["text"] = "There is no newer update on this story."
+    if latest:
+        published = latest["published_at"].astimezone(ZoneInfo("Asia/Kolkata"))
+        result["text"] += f" The most recent report is “{latest['headline']}”, from {published.day} {published:%b %Y}."
+        result["latest"] = latest
+    return result
 

@@ -5,7 +5,8 @@ The evaluation tests also need openpyxl and python-dotenv."""
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -22,6 +23,7 @@ from accounts import SESSION_COOKIE
 from news_agent import _context_signer
 from llm import openai_reasoning, settings_for
 from gateway import TestGateway, answer, calls
+from news_feed.ranking import Article, Reader, rank_cards
 from news_search import ArchiveSearch, search_archive
 
 AIR = "ring-road-air-dec-2026"
@@ -153,6 +155,73 @@ class ReaderAgentTests(unittest.TestCase):
                 self.assertIn("news", result["reply"])
                 self.assertIsNone(result["context"])
         self.assertIsNone(self.reader.get("/api/session").json()["preferences"])
+
+    def test_small_talk_gets_a_friendly_reply_without_a_search(self):
+        for said, reply in (("SMALL_TALK I'm well, thanks for asking!", "I'm well, thanks for asking! What news"),
+                            ("SMALL_TALK", "I’m doing well"),
+                            ("SMALL_TALK The index fell to 172.", "I’m doing well")):
+            with self.subTest(said=said):
+                result = self.chat("How are you doing?", answer(said))
+                self.assertIn(reply, result["reply"])
+                self.assertEqual(result["trace"]["tools"], [])
+                self.assertEqual(result["trace"]["model_calls"], 1)
+
+    def test_pm_meaning_the_prime_minister_does_not_match_the_letters_pm(self):
+        with patch("news_agent.search_archive", wraps=search_archive) as lookup:
+            self.chat("How is PM?", calls(("search_archive", {"terms": ["Narendra Modi"], "browse": True})),
+                      answer("NOT_ESTABLISHED"))
+            self.chat("How are PM Surya Ghar applications?",
+                      calls(("search_archive", {"terms": ["PM Surya Ghar"], "browse": True})), answer("NOT_ESTABLISHED"))
+        first = lookup.call_args_list[0]
+        self.assertEqual(first.kwargs["tags"], ["narendra-modi"])
+        solar = [c for c in lookup.call_args_list if "Surya" in " ".join(c.args[1].terms)]
+        self.assertTrue(solar)
+        self.assertFalse(any(c.kwargs.get("tags") for c in solar))
+
+    def test_briefing_uses_the_newest_unread_update_and_marks_it_read(self):
+        now = datetime.now(timezone.utc)
+        def article(slug, story, days, priority, role="update"):
+            return Article(slug, story, "Health", now - timedelta(days=days), priority, (), slug, "Text.", role)
+        reports = [article("nipah-new", "nipah", 5, 3), article("nipah-older", "nipah", 10, 5),
+                   article("nipah-first", "nipah", 20, 5, "opening"), article("lead", "other", 0, 5, "opening")]
+        def shown(seen, latest=50):
+            reader = Reader(frozenset(), "standard", 5, None, {"nipah": now - timedelta(days=seen)})
+            with patch("news_feed.ranking.MAX_CANDIDATES", latest):
+                return [c.article.slug for c in rank_cards(reports, reader, now, mode="briefing", story_count=5)]
+        self.assertEqual(shown(15), ["lead", "nipah-new"])
+        self.assertEqual(shown(1), ["lead", "nipah-new"])
+        # A section counts as its topic, and a matching tag as well does not add a second point.
+        def points(sections, tags):
+            cards = rank_cards([replace(reports[3], tags=("trade",))], Reader(tags, "standard", 5, None, {}, sections),
+                               now, mode="briefing", story_count=5)
+            return cards[0].score - cards[0].base_score
+        self.assertEqual([points(frozenset(a), frozenset(b)) for a, b in
+                          (((), ()), (("Health",), ()), ((), ("trade",)), (("Health",), ("trade",)))], [0, 1, 1, 1])
+        # Nothing unread and no longer among the latest reports, so nothing old comes back.
+        self.assertEqual(shown(1, latest=1), ["lead"])
+
+        story = AIR
+        slug = "air-update-" + uuid4().hex[:12]
+        guest = TestClient(app)
+        self.reader.put("/api/profile", json={**BASE, "story_count": 5})
+        self.reader.post("/api/follows", json={"action": "follow", "story_slug": story})
+        browser = {"following": {story: now.isoformat()}}
+        self.publish_update(slug)
+        try:
+            published = next(c for c in self.edition()["cards"] if c["slug"] == slug)["published_at"]
+            for client, fields in ((self.reader, {}), (guest, {"guest": browser})):
+                brief = self.chat("Give me five stories", calls(("get_briefing", {"story_count": 5})), answer(),
+                                  client=client, **fields)["results"][0]
+                self.assertIn(slug, [c["slug"] for c in brief["cards"]])
+                self.assertTrue(brief["refresh"])
+            self.assertEqual(datetime.fromisoformat(brief["following"][story]), datetime.fromisoformat(published))
+            self.assertEqual(self.edition()["following"][story], published)
+            again = self.chat("Give me five stories", calls(("get_briefing", {"story_count": 5})), answer())
+            self.assertNotIn("refresh", again["results"][0])
+        finally:
+            with psycopg.connect(TEST_DB) as conn:
+                conn.execute("DELETE FROM ie_mock.articles_v3 WHERE slug=%s", (slug,))
+                conn.execute("DELETE FROM ie_mock.sources_v3 WHERE slug=%s", (slug + "-notice",))
 
     def test_redirect_keeps_the_previous_story_in_context(self):
         first = self.chat("Tell me about Nayanpur air quality",
@@ -557,7 +626,9 @@ class ReaderAgentTests(unittest.TestCase):
             after_reading = self.chat("What changed since I last read the air-quality story?",
                                       calls(("what_changed", {"story_slug": AIR})), answer())
             self.assertEqual(after_reading["results"][0]["articles"], [])
-            self.assertIn("no newer material update", after_reading["results"][0]["text"])
+            self.assertIn("no newer update", after_reading["results"][0]["text"])
+            self.assertIn("Traffic counter approved", after_reading["results"][0]["text"])
+            self.assertEqual(after_reading["results"][0]["latest"]["slug"], slug)
             resolved = self.chat("What changed since I last read the air pollution story?",
                                  calls(("search_archive", {"terms": ["air quality"]})),
                                  calls(("what_changed", {"story_slug": AIR})), answer())

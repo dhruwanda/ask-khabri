@@ -52,13 +52,13 @@ Three levels of personalisation were considered: **explicit** choices (implement
 
 ### Ranking for a finite reading experience
 
-The current ranking is deterministic. Editorial priority and recency determine the lead; a limited boost for matching interests and articles new since the last visit personalises the remaining selection. The briefing fits the chosen time or story limit, includes one article per story, makes room for meaningful followed-story updates and encourages variety among similarly ranked stories.
+The current ranking is deterministic. Editorial priority and recency determine the lead; a limited boost for matching interests personalises the remaining selection. The briefing fits the chosen time or story limit, includes one article per story, makes room for meaningful followed-story updates and encourages variety among similarly ranked stories.
 
 Different news has different rates of decay: an election result loses urgency faster than an investigation. The current recency rule is a baseline, with story-specific decay a possible refinement. With sufficient feedback, a statistical model could learn the relative importance of ranking signals. Clicks and dwell time alone, however, would be poor optimisation objectives for a product intended to help readers feel informed rather than keep them scrolling.
 
 ### Follow stories, not just articles
 
-A developing event can have multiple reports, explainers, corrections and genuine updates. The tracker distinguishes material developments from contextual coverage and retains a per-reader checkpoint so it can explain what changed since the reader last checked. Repeated coverage should not consume multiple slots in a briefing.
+A developing event can have multiple reports, explainers, corrections and genuine updates. The tracker distinguishes material developments from contextual coverage and retains a per-reader checkpoint so it can explain what changed since the reader last checked. Seeing an update in a briefing or in the followed stories list, or opening it, moves that checkpoint. When nothing is newer, Khabri names the most recent report. Repeated coverage should not consume multiple slots in a briefing.
 
 ### Simplification and inquiry
 

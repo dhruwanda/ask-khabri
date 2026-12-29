@@ -17,6 +17,7 @@ class Reader:
     briefing_minutes: int
     last_visit_at: datetime | None
     followed_stories: dict[str, datetime | None] = field(default_factory=dict)
+    preferred_sections: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -36,7 +37,6 @@ class Article:
 class RankedCard:
     article: Article
     recency_points: float
-    new_since_visit: bool
     matching_interest: bool
     estimated_seconds: int
     followed_update: bool = False
@@ -48,7 +48,14 @@ class RankedCard:
 
     @property
     def score(self):
-        return self.base_score + 0.5 * self.new_since_visit + self.matching_interest
+        return self.base_score + self.matching_interest
+
+
+def _is_unread_update(article, reader):
+    if article.story_slug not in reader.followed_stories or article.role not in ("update", "correction"):
+        return False
+    since = reader.followed_stories[article.story_slug] or reader.last_visit_at
+    return since is not None and article.published_at > since
 
 
 def rank_cards(
@@ -79,6 +86,19 @@ def rank_cards(
     recent = [article for place, article in enumerate(recent)
               if place < MAX_CANDIDATES or article.story_slug in reader.followed_stories]
 
+    if mode == "briefing":
+        # A followed story competes with its newest unread update, or else its newest report if that is
+        # still recent. An older report must not return because it was given a higher priority.
+        chosen = {}
+        for place, article in enumerate(recent):
+            story = article.story_slug
+            if story in reader.followed_stories:
+                unread = _is_unread_update(article, reader)
+                if (unread and not chosen.get(story, (None, False))[1]) or (story not in chosen and place < MAX_CANDIDATES):
+                    chosen[story] = (article, unread)
+        recent = [article for article in recent if article.story_slug not in reader.followed_stories
+                  or chosen.get(article.story_slug, (None,))[0] is article]
+
     cards = []
     for article in recent:
         age = now - article.published_at
@@ -88,19 +108,13 @@ def rank_cards(
         estimated_seconds = max(30, ceil(word_count / 200 * 60))
         if budget_seconds is not None and estimated_seconds > budget_seconds:
             continue
-        followed_since = reader.followed_stories.get(article.story_slug) or reader.last_visit_at
         cards.append(RankedCard(
             article=article,
             recency_points=recency,
-            new_since_visit=bool(reader.last_visit_at and article.published_at > reader.last_visit_at),
-            matching_interest=bool(reader.preferred_tags.intersection(article.tags)),
+            matching_interest=(article.section in reader.preferred_sections
+                               or bool(reader.preferred_tags.intersection(article.tags))),
             estimated_seconds=estimated_seconds,
-            followed_update=(
-                article.story_slug in reader.followed_stories
-                and followed_since is not None
-                and article.role in ("update", "correction")
-                and article.published_at > followed_since
-            ),
+            followed_update=_is_unread_update(article, reader),
         ))
     if not cards:
         return []

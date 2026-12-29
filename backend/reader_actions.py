@@ -256,19 +256,21 @@ class ReaderActions:
             count = self.profile["briefing_story_count"]
         level = options.level
         minutes = options.minutes
-        tags = None
+        tags = topics = None
         if options.topics is not None:
             asked = self.topics.match(options.topics)
-            tags = self.topics.tags_of(asked["topics"], asked["subjects"])
+            topics = asked["topics"]
+            tags = self.topics.tags_of(topics, asked["subjects"])
         if self.local_settings:
             if tags is None:
-                tags = self.topics.tags_of(self.local_settings.topics, self.local_settings.subjects)
+                topics = self.local_settings.topics
+                tags = self.topics.tags_of(topics, self.local_settings.subjects)
             level = level or self.local_settings.level
             if count is None and minutes is None:
                 minutes = self.local_settings.minutes
         return feed.load_feed(
             self.dsn, self.reader_id, mode="briefing", minutes=minutes, story_count=count,
-            preferred_tags=tags, reading_level=READING_LEVELS.get(level),
+            preferred_tags=tags, preferred_topics=topics, reading_level=READING_LEVELS.get(level),
             followed_stories=self.local_follows, include_catalogue=catalogue,
         )
 
@@ -342,6 +344,24 @@ class ReaderActions:
         with psycopg.connect(self.dsn, connect_timeout=10) as conn:
             return dict(conn.execute("SELECT story_slug, last_seen_at FROM ie_mock.story_follows_v3 WHERE reader_id=%s",
                                      (self.reader_id,)).fetchall())
+
+    def mark_briefing_read(self, cards):
+        """Seeing an update in a briefing counts as reading it. Return whether any reading date moved."""
+        follows = self.follows()
+        moved = False
+        for card in cards:
+            story = card["story_slug"]
+            if story not in follows or card["role"] not in ("update", "correction"):
+                continue
+            published = datetime.fromisoformat(card["published_at"])
+            if follows[story] is None or published > follows[story]:
+                follows[story] = published
+                moved = True
+                if not self.guest:
+                    feed.mark_story_seen(self.dsn, self.reader_id, story, article_slug=card["slug"])
+        if moved and self.guest:
+            self.local_follows = follows
+        return moved
 
     def follow_story(self, change):
         if self.guest:
