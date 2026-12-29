@@ -112,7 +112,12 @@ The [Twilio webhook](backend/whatsapp.py) reuses the same news functions and arc
 
 ## Evaluation and next steps
 
-Evaluate whether briefings respect reading budgets and retain important news, whether memory and story updates behave correctly, and whether verification and simplification preserve evidence, attribution and uncertainty. Track latency and model usage alongside task success and the reader's sense of being informed.
+Two evaluations are in place. Each writes an Excel workbook:
+
+- [Right decision](backend/eval_routing.py): 40 reader messages, each asked three times. It scores whether the model picks the right tool with the right details, or correctly looks nothing up, both on average and every time. It makes 120 paid model calls.
+- [Search](backend/eval_search.py): 30 questions with known answers. It scores how often the right report comes first, in the top three, or at all. It calls no model.
+
+Still to evaluate: whether briefings respect reading budgets and retain important news, whether memory and story updates behave correctly, and whether verification and simplification preserve evidence, attribution and uncertainty. Track latency and model usage alongside task success and the reader's sense of being informed.
 
 Next: complete WhatsApp delivery, implement scheduled briefings, expand evaluation and explore an authorised publisher archive. Behavioural and cross-agent personalisation can follow.
 
