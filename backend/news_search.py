@@ -1,4 +1,4 @@
-"""Dated reporting from the private mock archive. All searches are read-only."""
+"""Dated reporting from the private demo archive. All searches are read-only."""
 
 from typing import Annotated
 
@@ -32,79 +32,121 @@ class ChangesQuery(Arguments):
     since: AwareDatetime | None = None
 
 
-# The installer's find_passages() applies today's publication cutoff before its limit.
-# For a historical question apply the requested cutoff inside the indexed search.
-_HISTORICAL_HITS = """
-    SELECT p.article_slug, p.search_text FROM ie_mock.archive_passages p, bounds b
-    WHERE p.search_text @@ b.query AND p.published_at <= b.cutoff AND p.source_public_at <= b.cutoff
-      AND coalesce(p.revised_at,p.published_at) <= b.cutoff
-      AND (%(story)s::text IS NULL OR p.story_slug=%(story)s)
-    ORDER BY ts_rank_cd(p.search_text,b.query) DESC, p.published_at DESC, p.citation_id LIMIT 12
-"""
-_CURRENT_HITS = "SELECT article_slug, search_text FROM ie_mock.find_passages(%(words)s, %(story)s)"
+# How to read the evidence list on each passage. Shared by chat and claim checks.
+EVIDENCE_RULES = """Each passage has an evidence list. Every row gives a status, the source, and sometimes the
+speaker and what part of the passage it covers (says). Without says, the row covers the whole passage.
+confirmed: the source establishes it. You may state it as fact.
+claimed: someone says it and it is not verified. Always name who says it. Never state it as fact, however
+often it is repeated.
+disputed: accounts conflict. Give both sides and do not choose between them.
+not_known: the reporting says this is still open. Say it is not known yet. It is not a no.
+When one passage has several rows, apply each status only to its own part.
+Older reports are never edited after later developments. Within one story_slug, the newest report that
+addresses the point decides. newest_in_story marks the latest one. A newer report that does not address the
+point changes nothing."""
 
+# find_articles_v3 returns reports sharing any word with the search, most shared words first.
+# Weak matches are dropped. Each story then also brings its latest reports, newest first,
+# because a claim in an older report may have been settled since. When browsing, background
+# pieces follow the updates they explain.
 _ARTICLES = """
     WITH bounds AS (
-        SELECT least(now(), coalesce(%(as_of)s::timestamptz, now())) AS cutoff,
-               websearch_to_tsquery('english', %(words)s) AS query
-    ), hits AS ({hits}), matches AS (
-        SELECT c.slug, c.story_slug, c.story_title, c.archive_headline AS headline,
-               c.subheadline, c.published_at, c.revised_at, c.event_on, c.role,
-               c.summaries ->> %(level)s AS summary,
-               to_tsvector('english', concat_ws(' ', c.archive_headline, c.subheadline, c.story_title,
-                     c.story_slug, array_to_string(c.tags,' '))) AS metadata,
-               coalesce((SELECT max(ts_rank_cd(h.search_text,b.query)) FROM hits h WHERE h.article_slug=c.slug),0) AS hit
-        FROM ie_mock.cards c, bounds b
-        WHERE coalesce(c.revised_at,c.published_at) <= b.cutoff
-          AND (%(story)s::text IS NULL OR c.story_slug=%(story)s)
+        SELECT least(now(), coalesce(%(as_of)s::timestamptz, now())) AS cutoff
+    ), hits AS (
+        SELECT h.* FROM bounds, ie_mock.find_articles_v3(%(words)s, %(story)s, cutoff, 50) h
+    ), tagged AS (
+        SELECT DISTINCT ON (a.story_slug) a.slug AS article_slug, a.story_slug, a.published_at, 1::bigint, 1::real
+        FROM ie_mock.articles_v3 a, bounds WHERE coalesce(a.revised_at,a.published_at) <= cutoff
+          AND EXISTS (SELECT 1 FROM ie_mock.article_tags_v3 t WHERE t.article_slug=a.slug AND t.tag=ANY(%(tags)s))
+        ORDER BY a.story_slug, a.published_at DESC
+    ), found AS (
+        SELECT * FROM hits WHERE %(tags)s::text[] IS NULL
+          AND (NOT %(every_word)s OR words_matched = length(to_tsvector('english', %(words)s)))
+        UNION ALL SELECT * FROM tagged
+    ), relevant AS (
+        SELECT * FROM found
+        WHERE words_matched >= (SELECT max(words_matched) FROM found) * CASE WHEN %(newest_first)s THEN 1 ELSE 0.5 END
+        ORDER BY CASE WHEN %(newest_first)s THEN published_at END DESC, words_matched DESC, score DESC, published_at DESC
+        LIMIT CASE WHEN %(newest_first)s THEN 5 ELSE 4 END
+    ), stories AS (
+        SELECT story_slug, row_number() OVER (ORDER BY CASE WHEN %(newest_first)s THEN max(published_at) END DESC,
+                   max(words_matched) DESC, max(score) DESC, story_slug) AS place
+        FROM relevant GROUP BY story_slug
+        UNION SELECT %(story)s, 1 WHERE %(story)s::text IS NOT NULL
+    ), reports AS (
+        SELECT a.slug, s.place, row_number() OVER (PARTITION BY a.story_slug ORDER BY a.published_at DESC, a.slug) AS age,
+               EXISTS (SELECT 1 FROM relevant m WHERE m.article_slug=a.slug) AS matched
+        FROM (SELECT story_slug, min(place) AS place FROM stories GROUP BY story_slug) s
+        JOIN ie_mock.articles_v3 a USING (story_slug), bounds
+        WHERE coalesce(a.revised_at,a.published_at) <= cutoff
     )
-    SELECT slug, story_slug, story_title, headline, subheadline, published_at, revised_at, event_on, role, summary
-    FROM matches, bounds
-    WHERE hit > 0 OR metadata @@ query OR %(words)s=''
-    ORDER BY hit + ts_rank_cd(metadata,query) DESC, published_at DESC, slug LIMIT 4
+    SELECT c.slug, c.story_slug, c.story_title, c.archive_headline AS headline, c.subheadline,
+           c.published_at, c.revised_at, c.event_on, c.role, c.summaries ->> %(level)s AS summary,
+           r.age = 1 AS newest_in_story
+    FROM reports r JOIN ie_mock.cards_v3 c USING (slug)
+    WHERE r.matched OR r.age <= CASE WHEN %(story)s::text IS NOT NULL THEN 4 WHEN r.place <= 2 THEN 2 ELSE 1 END
+    ORDER BY r.place, %(newest_first)s AND c.role IN ('context','companion'), c.published_at DESC, c.slug LIMIT 7
 """
 
 _PASSAGE_FIELDS = """
     p.citation_id, p.article_slug, p.story_slug, p.archive_headline AS headline, p.position,
     p.passage, p.published_at, p.revised_at, p.source_slug, p.source_label, p.source_type,
-    p.source_public_at, a.event_on, a.role
+    p.source_public_at, p.evidence, a.event_on, a.role
 """
 
 
-def passages_for(conn, articles, cutoff, query=""):
+def passages_for(conn, articles, cutoff, query="", *, each=3):
     if not articles:
         return []
+    # Rank by any shared word. With no words, the opening paragraphs come first.
     return conn.execute(f"""
+        WITH question AS (SELECT replace(plainto_tsquery('english',%s)::text,' & ',' | ')::tsquery AS q)
         SELECT {_PASSAGE_FIELDS} FROM unnest(%s::text[]) WITH ORDINALITY selected(slug, idx)
         CROSS JOIN LATERAL (
-            SELECT * FROM ie_mock.archive_passages v
+            SELECT v.* FROM ie_mock.archive_passages_v3 v, question
             WHERE v.article_slug=selected.slug AND coalesce(v.revised_at,v.published_at) <= least(%s,now())
               AND v.source_public_at <= least(%s,now())
-            ORDER BY ts_rank_cd(v.search_text,websearch_to_tsquery('english',%s)) DESC, v.position LIMIT 3
-        ) p JOIN ie_mock.articles a ON a.slug=p.article_slug
+            ORDER BY ts_rank_cd(v.search_text,q) DESC, v.position LIMIT %s
+        ) p JOIN ie_mock.articles_v3 a ON a.slug=p.article_slug
         ORDER BY selected.idx,p.position
-    """, ([a["slug"] for a in articles], cutoff, cutoff, query)).fetchall()
+    """, (query, [a["slug"] for a in articles], cutoff, cutoff, each)).fetchall()
 
 
-def search_archive(dsn, request, default_level="normal"):
-    terms = list(dict.fromkeys(t.replace('"', ' ').strip() for t in request.terms))
-    words = " OR ".join(f'"{term}"' for term in terms if term)
-    if not words and request.story_slug is None:
-        return {"articles": [], "passages": []}
-    params = dict(story=request.story_slug, as_of=request.as_of, words=words,
-                  level=READING_LEVELS.get(request.level, default_level))
-    hits = _CURRENT_HITS if request.as_of is None else _HISTORICAL_HITS
+def search_archive(dsn, request, default_level="standard", *, tags=None, every_word=False, newest_first=False):
+    """Search by words, or list the latest report of each story carrying one of the tags.
+
+    With every_word, a report must contain all the words."""
+    words = " ".join(dict.fromkeys(request.terms))
+    params = dict(story=request.story_slug, as_of=request.as_of, words=words, tags=tags, every_word=every_word,
+                  newest_first=newest_first, level=READING_LEVELS.get(request.level, default_level))
     with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=10) as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        articles = conn.execute(_ARTICLES.format(hits=hits), params).fetchall()
+        articles = conn.execute(_ARTICLES, params).fetchall()
         passages = passages_for(conn, articles, request.as_of, words)
     return {"articles": articles, "passages": passages}
+
+
+def reports_for_model(articles, passages, *, summaries=False):
+    """Nest passages under their report, with the status and source of each fact."""
+    reports = []
+    for row in articles:
+        report = {k: row[k] for k in ("slug", "story_slug", "story_title", "headline", "role", "published_at",
+                                      "event_on", "revised_at", "newest_in_story") if row.get(k) is not None}
+        if summaries:
+            report["summary"] = row["summary"]
+        report["passages"] = [
+            {"citation_id": p["citation_id"], "passage": p["passage"],
+             "evidence": [{k: e[k] for k in ("status", "source", "speaker", "says") if k in e} for e in p["evidence"]]}
+            for p in passages if p["article_slug"] == row["slug"]
+        ]
+        reports.append(report)
+    return reports
 
 
 def story_for_article(dsn, article_slug):
     with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=10) as conn:
         return conn.execute("""
-            SELECT s.slug, s.title FROM ie_mock.articles a JOIN ie_mock.stories s ON s.slug=a.story_slug
+            SELECT s.slug, s.title FROM ie_mock.articles_v3 a JOIN ie_mock.stories_v3 s ON s.slug=a.story_slug
             WHERE a.slug=%s AND coalesce(a.revised_at,a.published_at) <= now()
         """, (article_slug,)).fetchone()
 
@@ -112,9 +154,9 @@ def story_for_article(dsn, article_slug):
 def read_article(dsn, slug, level):
     with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=10) as conn:
         article = conn.execute("""
-            SELECT c.slug,c.story_slug,c.story_title,c.card_headline AS headline,c.section,c.role,c.is_mock,
+            SELECT c.slug,c.story_slug,c.story_title,c.card_headline AS headline,c.section,c.role,c.record_type,
                    c.published_at,c.summaries ->> %s AS summary,c.questions,b.body
-            FROM ie_mock.cards c JOIN ie_mock.archive_articles b ON b.slug=c.slug
+            FROM ie_mock.cards_v3 c JOIN ie_mock.archive_articles_v3 b ON b.slug=c.slug
             WHERE c.slug=%s AND coalesce(c.revised_at,c.published_at)<=now()
         """, (READING_LEVELS[level], slug)).fetchone()
     if article:
@@ -125,7 +167,7 @@ def read_article(dsn, slug, level):
 def read_passage(dsn, article_slug, position):
     with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=10) as conn:
         return conn.execute(f"""
-            SELECT {_PASSAGE_FIELDS} FROM ie_mock.archive_passages p JOIN ie_mock.articles a ON a.slug=p.article_slug
+            SELECT {_PASSAGE_FIELDS} FROM ie_mock.archive_passages_v3 p JOIN ie_mock.articles_v3 a ON a.slug=p.article_slug
             WHERE p.article_slug=%s AND p.position=%s AND coalesce(p.revised_at,p.published_at)<=now()
               AND p.source_public_at<=now()
         """, (article_slug, position)).fetchone()
@@ -141,14 +183,14 @@ def what_changed(reader, request):
         articles = conn.execute("""
             SELECT t.article_slug AS slug, t.story_slug, s.title AS story_title, t.card_headline AS headline,
                    a.summaries ->> %s AS summary, a.event_on, t.published_at, t.role
-            FROM ie_mock.timeline t JOIN ie_mock.articles a ON a.slug=t.article_slug
-            JOIN ie_mock.stories s ON s.slug=t.story_slug
+            FROM ie_mock.timeline_v3 t JOIN ie_mock.articles_v3 a ON a.slug=t.article_slug
+            JOIN ie_mock.stories_v3 s ON s.slug=t.story_slug
             WHERE t.story_slug=%s AND t.material_change AND t.published_at>%s
               AND coalesce(a.revised_at,t.published_at)<=now()
             ORDER BY t.published_at DESC,t.article_slug LIMIT 12
         """, (reader.profile["reading_level"], request.story_slug, cutoff)).fetchall()
-        passages = passages_for(conn, articles, None)
+        passages = passages_for(conn, articles, None, each=2)
     text = ("Material developments since your cutoff." if articles
-            else "The mock archive has no newer material update or correction for this story.")
+            else "The demo archive has no newer material update or correction for this story.")
     return {"text": text, "since": cutoff, "articles": articles, "passages": passages}
 

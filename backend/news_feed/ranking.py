@@ -60,7 +60,7 @@ def rank_cards(
     minutes: int | None = None,
     story_count: int | None = None,
 ) -> list[RankedCard]:
-    """Rank up to 50 published cards. Only briefings deduplicate whole stories."""
+    """Rank the 50 latest cards and any older ones of followed stories. Only briefings deduplicate whole stories."""
     if mode not in ("discover", "briefing"):
         raise ValueError("Use discover or briefing")
     if minutes is not None and (mode != "briefing" or minutes <= 0):
@@ -75,7 +75,9 @@ def rank_cards(
     recent = sorted(
         (article for article in articles if article.published_at <= now),
         key=lambda article: (-article.published_at.timestamp(), article.slug),
-    )[:MAX_CANDIDATES]
+    )
+    recent = [article for place, article in enumerate(recent)
+              if place < MAX_CANDIDATES or article.story_slug in reader.followed_stories]
 
     cards = []
     for article in recent:

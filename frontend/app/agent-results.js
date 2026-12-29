@@ -27,6 +27,15 @@ export function CitedReply({ message, onOpen }) {
   })}</p>;
 }
 
+const statusNames = { confirmed: 'Confirmed', claimed: 'Claimed', disputed: 'Disputed', not_known: 'Not known yet' };
+
+// One passage can hold a confirmed fact beside a claim, so each keeps its own status and source.
+export function Evidence({ passage }) {
+  return <ul className="evidence">{(passage.evidence ?? []).map((row, i) => <li key={i}>
+    <strong>{statusNames[row.status] ?? row.status}</strong>{row.says && `: ${row.says}`} · {row.speaker ? `${row.speaker}, ` : ''}{row.source}
+  </li>)}</ul>;
+}
+
 function PassageLink({ passage, onOpen }) {
   return <button className="text-button source-link" onClick={() => onOpen(passage)}>
     {passage.headline} · passage {passage.position} · {passage.source_label} · {reportDate(passage.published_at)}

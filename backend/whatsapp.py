@@ -84,7 +84,7 @@ def briefing_text(cards):
     full = [f"{title}\n{card['summary']}" for title, card in zip(headlines, cards)]
     # Keep the whole edition together without cutting a qualification mid-sentence.
     lines = full if len("\n\n".join(full)) <= 1450 else headlines
-    return "Mock news briefing\n\n" + "\n\n".join(lines)
+    return "Demo news briefing\n\n" + "\n\n".join(lines)
 
 
 def claim_text(result):
@@ -120,7 +120,7 @@ def chat_text(turn):
             for article in result.get("articles", []):
                 date = article["published_at"].astimezone(INDIA)
                 lines.append(f"{date:%d %b %Y} · {article['headline']}\n{article['summary']}")
-    return "\n\n".join(lines) or turn["reply"] or "I couldn't find a matching story in the mock archive."
+    return "\n\n".join(lines) or turn["reply"] or "I couldn't find a matching story in the demo archive."
 
 
 def answer_message(message, reader, context, key, run):
@@ -150,11 +150,11 @@ def process_message(dsn, message, reader_id):
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("whatsapp:" + reader_id,))
         profile = whatsapp_profile(conn, message.phone)
         if not profile or profile["reader_id"] != reader_id:
-            conn.execute("UPDATE ie_mock.whatsapp_messages SET status='failed', processed_at=now() "
+            conn.execute("UPDATE ie_mock.whatsapp_messages_v3 SET status='failed', processed_at=now() "
                          "WHERE message_sid=%s", (message.sid,))
             return None
         previous = conn.execute("""
-            SELECT context_token FROM ie_mock.whatsapp_messages
+            SELECT context_token FROM ie_mock.whatsapp_messages_v3
             WHERE reader_id=%s AND context_token IS NOT NULL
             ORDER BY received_at DESC LIMIT 1
         """, (reader_id,)).fetchone()
@@ -173,12 +173,12 @@ def process_message(dsn, message, reader_id):
 
         # Keep message IDs for deduplication without accumulating chat transcripts.
         conn.execute("""
-            UPDATE ie_mock.whatsapp_messages
+            UPDATE ie_mock.whatsapp_messages_v3
             SET reply=NULL, context_token=CASE WHEN %s THEN NULL ELSE context_token END
             WHERE reader_id=%s AND (reply IS NOT NULL OR context_token IS NOT NULL)
         """, (new_context is not None, reader_id))
         conn.execute("""
-            UPDATE ie_mock.whatsapp_messages
+            UPDATE ie_mock.whatsapp_messages_v3
             SET processed_at=clock_timestamp(), status=%s, reply=%s, context_token=%s,
                 tools=%s, model_calls=%s WHERE message_sid=%s
         """, (status, reply, new_context, [t["name"] for t in trace["tools"]], trace["model_calls"], message.sid))
@@ -195,7 +195,7 @@ def receive_whatsapp(dsn, message: IncomingMessage, tasks: BackgroundTasks):
             return Response(status_code=204)
         reader_id = profile["reader_id"]
         receipt = conn.execute("""
-            INSERT INTO ie_mock.whatsapp_messages (message_sid, reader_id) VALUES (%s,%s)
+            INSERT INTO ie_mock.whatsapp_messages_v3 (message_sid, reader_id) VALUES (%s,%s)
             ON CONFLICT (message_sid) DO NOTHING RETURNING message_sid
         """, (message.sid, reader_id)).fetchone()
         if not receipt:

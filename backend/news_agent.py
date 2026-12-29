@@ -12,9 +12,11 @@ import psycopg
 
 from check_claim import ClaimRequest, check_claim
 from llm import MAX_MODEL_CALLS, ModelUnavailable, TurnLimit, as_json, tool_spec
-from news_search import ArchiveSearch, ChangesQuery, search_archive, story_for_article, what_changed
+from news_search import (
+    EVIDENCE_RULES, ArchiveSearch, ChangesQuery, reports_for_model, search_archive, story_for_article, what_changed,
+)
 from reader_actions import (
-    Arguments, BriefingOptions, FollowAction, PreferenceChanges, Preferences, ProfileQuery, Slug, TOPIC_TAGS,
+    Arguments, BriefingOptions, FollowAction, PreferenceChanges, Preferences, ProfileQuery, Slug,
 )
 
 # Count reader messages and Khabri replies individually. Tool calls are internal.
@@ -41,15 +43,16 @@ class ChatSearch(ArchiveSearch):
 TOOLS = {
     "get_reader_profile": (ProfileQuery, "Read the current reader's profile. Use preferences for current topics, briefing length, language and time; following for followed stories; reading_progress for their saved checkpoints; overview for 'what do you know about me?'."),
     "get_briefing": (BriefingOptions, "Get a ranked edition. Any requested count, minutes, interests or language apply to this edition only."),
-    "update_preferences": (PreferenceChanges, "Save explicit standing instructions. Include only the fields the reader asked to change."),
-    "search_archive": (ChatSearch, "One search. Each term is an alternative phrase. Start with a short name or subject. Review results before refining. Use browse for coverage options and level for a prepared rewrite."),
+    "update_preferences": (PreferenceChanges, "Save explicit standing instructions, including topics and subjects to add or remove. Include only the fields the reader asked to change."),
+    "search_archive": (ChatSearch, "One search. Give the distinctive words, names and places. Reports matching more of them come first. Review results before refining. Use browse for coverage options and level for a prepared rewrite."),
     "follow_story": (FollowAction, "Follow or unfollow one resolved developing story when the reader asks."),
     "what_changed": (ChangesQuery, "Read material updates and corrections. For 'since I last read', omit since so the saved reading time is used. Supply since only when the reader gives a date."),
     "check_claim": (ClaimRequest, "Investigate pasted claims and causal assertions, compare passages and return cited findings. Preserve the reader's wording."),
 }
 SPECS = [tool_spec(name, description, schema) for name, (schema, description) in TOOLS.items()]
 
-_INSTRUCTIONS = """You are ask Khabri, a private reader-facing news agent using fictional reporting.
+_INSTRUCTIONS = """You are ask Khabri, a private reader-facing news agent.
+The archive holds demonstration records of Indian news from October to December 2026.
 Help readers explore news, understand reporting, check claims and manage briefings, follows and settings.
 Understand typos, mixed languages and Hindi written in Latin script. Distinguish news about a subject from a request
 to do unrelated work. Reporting on hiring is in scope, personal job coaching is outside it.
@@ -67,17 +70,21 @@ If a multiword phrase misses broad coverage, try the main subject alone.
 If the subject is absent or the evidence is still insufficient, return only NOT_ESTABLISHED.
 
 For broad news or "any update on [topic]?", use search_archive with browse=true. Show the latest
-available update or correction first, even if already read. Air pollution is indexed as air quality.
+available report first, even if already read.
 Do not require a new event today. Only set as_of for an explicit historical cutoff. Use what_changed
 for changes since reading, following or a date. Prefer the matching followed story slug when known.
 For "what coverage do you have?" or a choice between reports, also set browse=true.
 A reader can broaden a previous question beyond a particular company or date.
+Search returns any report sharing a word, so ignore reports about something else.
 Related reporting may use different words. Describe what it actually covers and ask one short
 question about the available options. You may ask a standalone follow-up without a citation.
 Use the recent options to interpret the reader's reply.
+
+""" + EVIDENCE_RULES + """
 For a specific fact, search with browse=false. Check the entity, event, date and what the passages
 actually establish. A shared word or a different company is insufficient. If the reporting cannot
-establish the answer, return only NOT_ESTABLISHED. Do not ask for details just because coverage
+establish the answer, return only NOT_ESTABLISHED. If a not_known row covers the very point asked, say it is
+not known yet and cite it instead. Do not ask for details just because coverage
 is missing. Absence of coverage does not prove the event did not happen.
 
 Use a tool for archive facts and reader actions. Only the current reader's instruction authorises a
@@ -96,7 +103,15 @@ use check_claim, which performs its own searches. For article questions use sear
 only returned passage IDs. Write plain text with bare citation IDs, no Markdown or brackets.
 Use prepared language versions for simple rewrites. Preserve numbers,
 dates, attribution and uncertainty. Reply briefly. Saved delivery time is a setting. Confirm a
-completed action only from its result. Clarify missing details for reader actions. Available topics: """ + ", ".join(TOPIC_TAGS)
+completed action only from its result. Clarify missing details for reader actions.
+
+Topics and subjects: the request lists the available topics and narrower subjects. When a reader wants more
+or less of something in their briefing, pass the closest name in meaning from the lists ("trains" and "rail" mean
+Railways, "mehengai" means Inflation). Prefer the narrow subject over the broad topic unless they ask for the broad one.
+For a person, company or place, pass its name. If two or three names fit equally, ask which one.
+If they mean one ongoing event, offer to follow that story instead. If nothing fits, pass the reader's own
+words. When the result says a word is unmatched, search the news for it once and offer the nearest subjects.
+Say Topics and Stories you follow, never tags."""
 
 
 def _context_signer(session_key):
@@ -125,30 +140,35 @@ def story_choices(articles):
     return {a["story_slug"]: a["story_title"] for a in articles}
 
 
+def _story_words(slug):
+    """Story IDs end in a month and year that readers do not say."""
+    return _words(re.sub(r"-[a-z]{3}-20\d\d$", "", slug))
+
+
 def _words(text):
     return " " + " ".join(re.findall(r"\w+", text.casefold().replace("_", " "))) + " "
 
 
+_COVERAGE_WORDS = {"latest", "recent", "news", "coverage", "update", "updates", "reports", "reporting", "stories"}
+_BROWSING = _COVERAGE_WORDS | {"any", "most", "report", "on", "about", "the", "what", "s", "are", "is", "there", "please", "in",
+             "do", "you", "have", "show", "me", "give", "tell"}
+_STORY_ACTIONS = _BROWSING | {"a", "an", "and", "of", "for", "to", "from", "i", "my", "it", "this", "that", "has",
+                              "story", "follow", "following", "unfollow", "stop", "changed", "change", "since",
+                              "last", "read", "after", "over"}
+
+
 def _coverage_subject(message):
     """Remove browsing words only. Dates, locations and claims must still match."""
-    words = _words(message).replace(" air pollution ", " air quality ").replace(" aqi ", " air quality ")
-    fillers = {"any", "latest", "recent", "most", "news", "coverage", "update", "updates",
-               "on", "about", "the", "what", "s", "are", "is", "there", "please", "in"}
-    return " ".join(w for w in words.split() if w not in fillers)
+    return " ".join(w for w in re.findall(r"\w+", message) if w.casefold() not in _BROWSING)
 
 
-def _topic_reports(found, topic):
-    """A shared keyword alone isn't enough to offer stories when the model abstains."""
-    # Allow the place first or last, e.g. "Nayanpur air quality" and "air quality in Nayanpur".
-    words = sorted(topic.split())
-    matches = [a for a in found["articles"] if words == sorted(_words(a["story_slug"]).split())
-               or words == sorted(_coverage_subject(a["story_title"]).split())]
-    if not matches:
-        return found
-    matches.sort(key=lambda a: (a["role"] in ("update", "correction"), a["published_at"]), reverse=True)
-    slugs = {a["slug"] for a in matches}
-    return {"articles": matches, "matched_topic": matches[0]["story_title"],
-            "passages": [p for p in found["passages"] if p["article_slug"] in slugs]}
+def _closest_story(message, choices):
+    """The one story whose title shares most words with the message, or None for a tie."""
+    asked = set(_words(message).split()) - _STORY_ACTIONS
+    shared = {slug: len(asked & set((_story_words(slug) + _words(title)).split())) for slug, title in choices.items()}
+    best = max(shared.values(), default=0)
+    closest = [slug for slug, count in shared.items() if count == best]
+    return closest[0] if best and len(closest) == 1 else None
 
 
 class Conversation:
@@ -166,7 +186,8 @@ class Conversation:
         known = {**self.prior.get("choices", {}), **self.candidates}
         if self.opened:
             known[self.opened["slug"]] = self.opened["title"]
-        if args.story_slug and args.story_slug not in known and _words(args.story_slug) not in _words(self.request.message):
+        named = args.story_slug and _closest_story(self.request.message, {args.story_slug: ""})
+        if args.story_slug and args.story_slug not in known and not (args.story_slug in self.followed and named):
             args = args.model_copy(update={"story_slug": None, "terms": args.terms or [self.request.message[:80]]})
 
         if self.searches:
@@ -178,29 +199,48 @@ class Conversation:
                     {_words(t) for t in args.terms} == {_words(t) for t in first.terms}):
                 return {"status": "lookup", "text": "Already searched. Use different terms or answer from the evidence."}
 
-        topic = _coverage_subject(self.request.message) if not (args.as_of or args.level) else ""
-        # Prefer a complete tag over isolated words such as "air", which also matches airlines.
-        if (not self.searches and " " in topic and any(topic.replace(" ", "-") in tags for tags in TOPIC_TAGS.values())
-                and (not args.story_slug or _words(args.story_slug).strip() == topic)):
-            args = args.model_copy(update={"terms": [topic]})
-
+        level = self.reader.profile["reading_level"]
         with run.tool("search_archive") as event:
-            found = search_archive(self.reader.dsn, args, self.reader.profile["reading_level"])
-            if topic:
-                found = _topic_reports(found, topic)
+            topic, found = None, None
+            if not self.searches and not (args.as_of or args.level or args.story_slug):
+                topic, found = self.browse_topic(args, level)
+            if not found:
+                topic = None
+                found = search_archive(self.reader.dsn, args, level, newest_first=args.browse)
             event["article_count"] = len(found["articles"])
+        if topic:
+            found["matched_topic"] = topic
         self.searches.append(args)
         if found["articles"]:
             self.candidates = story_choices(found["articles"])
         return {**found, "browse": args.browse or "matched_topic" in found, "show_summaries": args.level is not None}
+
+    def browse_topic(self, args, level):
+        """For "any news on cricket?", list the newest reports on that subject instead of ranking by words."""
+        subject = _coverage_subject(self.request.message)
+        if not subject:
+            return None, None
+        dsn = self.reader.dsn
+        topic, tags = self.reader.topics.exact(subject)
+        if tags:
+            found = search_archive(dsn, args.model_copy(update={"terms": []}), level, tags=tags, newest_first=True)
+        elif args.browse or set(_words(self.request.message).split()) & _COVERAGE_WORDS:
+            # "Delhi air pollution" or "Nipah" is not one of the topics. Require every word the reader used.
+            topic = subject[0].upper() + subject[1:]
+            found = search_archive(dsn, args.model_copy(update={"terms": [subject[:80]]}), level,
+                                   every_word=True, newest_first=True)
+        else:
+            return None, None
+        return (topic, found) if found["articles"] else (None, None)
 
     def resolve(self, slug):
         if self.opened and slug == self.opened["slug"]:
             return self.opened["title"], None
         choices = self.candidates or self.prior.get("choices", {})
         words = _words(self.request.message)
-        explicit = [s for s, t in choices.items() if _words(s) in words or _words(t) in words]
-        if (len(choices) == 1 and slug in choices) or explicit == [slug]:
+        explicit = [s for s, t in choices.items() if _story_words(s) in words or _words(t) in words]
+        if ((len(choices) == 1 and slug in choices) or explicit == [slug]
+                or _closest_story(self.request.message, choices) == slug):
             return choices[slug], None
         if not self.candidates and self.prior.get("asked_to_choose"):
             for i, (candidate, title) in enumerate(choices.items(), 1):
@@ -218,19 +258,29 @@ class Conversation:
             edition = self.reader.get_briefing(args)
             return {"text": f"{len(edition['cards'])} stories in this briefing.", "cards": edition["cards"]}
         if name == "update_preferences":
-            prefs = self.reader.update_preferences(args)
+            saved = self.reader.update_preferences(args)
+            notes = [f"“{word}” could mean {' or '.join(names)}. Which one do you want?"
+                     for word, names in saved["unclear"].items()]
+            notes += [f"I don’t have a topic for “{word}” yet. I have noted it as a request." for word in saved["unmatched"]]
+            notes += [f"“{word}” is not one of your topics, so there was nothing to remove." for word in saved["not_followed"]]
+            notes += [f"{subject} still comes with your topic {' and '.join(topics)}."
+                      for subject, topics in saved.get("still_covered", {}).items()]
+            prefs = saved["preferences"]
+            if prefs is None:
+                return {"status": "unmatched", "text": " ".join(notes), "unmatched": saved["unmatched"]}
             where = "in this browser" if self.reader.guest else "in your profile"
             limit = f"{prefs['storyCount']} stories" if prefs["lengthMode"] == "stories" else f"{prefs['minutes']} minutes"
-            topics = ", ".join(prefs["topics"]) or "none selected"
-            return {"text": f"Saved {where}. Each briefing uses {limit}, in {prefs['level']} language. "
-                            f"Topics: {topics}. Saved time: {prefs['time']}.",
-                    "preferences": prefs, "refresh": True}
+            topics = ", ".join(prefs["topics"] + prefs["subjects"]) or "none selected"
+            added = f"Added {', '.join(saved['added'])}. " if saved["added"] else ""
+            text = (f"{added}Saved {where}. Each briefing uses {limit}, in {prefs['level']} language. "
+                    f"Topics: {topics}. Saved time: {prefs['time']}.")
+            return {"text": " ".join([text, *notes]), "preferences": prefs, "refresh": True}
         if name == "check_claim":
             return check_claim(self.reader, args, run)
         if name == "search_archive":
             return self.search(args, run)
         if (name == "what_changed" and args.story_slug in self.followed
-                and (_words(args.story_slug) in _words(self.request.message) or
+                and (_closest_story(self.request.message, {s: "" for s in self.followed}) == args.story_slug or
                      (len(self.followed) == 1 and not (self.candidates or self.opened or self.prior.get("choices"))))):
             return what_changed(self.reader, args)
         title, clarification = self.resolve(args.story_slug)
@@ -249,28 +299,24 @@ class Conversation:
             return {"count": len(result["cards"]), "titles": [c["headline"] for c in result["cards"]]}
         if name == "search_archive" and "articles" in result:
             # Keep full records for the UI. Avoid repeating each article's metadata per passage.
-            articles = []
-            for row in result["articles"]:
-                article = {k: row[k] for k in ("slug", "story_slug", "story_title", "headline", "role",
-                                               "published_at", "event_on", "revised_at")}
-                article["passages"] = [
-                    {k: p[k] for k in ("citation_id", "passage", "source_slug", "source_label", "source_public_at")}
-                    for p in result["passages"] if p["article_slug"] == row["slug"]
-                ]
-                if result["show_summaries"]:
-                    article["summary"] = row["summary"]
-                articles.append(article)
-            return {"articles": articles, "can_search_again": len(self.searches) < 2}
+            return {"articles": reports_for_model(result["articles"], result["passages"], summaries=result["show_summaries"]),
+                    "can_search_again": len(self.searches) < 2}
+        if name == "what_changed" and result.get("articles"):
+            return {"text": result["text"], "since": result["since"],
+                    "articles": reports_for_model(result["articles"], result["passages"], summaries=True)}
+        if name == "check_claim":
+            return {k: v for k, v in result.items() if k != "passages"}
         if name == "follow_story" or name == "update_preferences":
             return {k: v for k, v in result.items() if k not in ("following", "refresh")}
         return result
 
 
-def chat_messages(message, open_story, recent, followed_stories):
+def chat_messages(message, open_story, recent, followed_stories, topics=None):
     """Use the same initial prompt in chat and in the routing evaluation."""
     return [SystemMessage(_INSTRUCTIONS), HumanMessage(as_json({
         "current_request": message, "today": str(datetime.now(ZoneInfo("Asia/Kolkata")).date()),
         "open_story": open_story, "recent": recent, "followed_stories": list(followed_stories)[:50],
+        "topics": list(topics.topics) if topics else [], "subjects": topics.subjects if topics else [],
     }))]
 
 
@@ -296,8 +342,11 @@ def archive_reply(content, searches):
     if cited and (not browsing or question):
         return content
 
-    # Do not accept an uncited factual statement just because a question follows it.
-    if (browsing or len(articles) > 1) and question and not re.search(r"[.!?]\s", content):
+    # Do not accept an uncited factual statement just because a question follows it. A question about
+    # something none of the reports mention only hides that the coverage is missing.
+    titles = " ".join(a["headline"] + " " + a["story_title"] for result in searches for a in result["articles"])
+    related = set(_words(content).split()) & set(_words(titles).split()) - _STORY_ACTIONS
+    if (browsing or (len(articles) > 1 and related)) and question and not re.search(r"[.!?]\s", content):
         return content
     if browsing:
         prompt = ("Which of these reports would you like to explore?" if len(articles) > 1
@@ -309,7 +358,7 @@ def archive_reply(content, searches):
 def chat_turn(reader, request, session_key, run):
     prior = _prior_context(session_key, request.context)
     turn = Conversation(reader, request, prior)
-    messages = chat_messages(request.message, turn.opened, prior, turn.followed)
+    messages = chat_messages(request.message, turn.opened, prior, turn.followed, reader.topics)
     completed = set()
     reply = ""
     try:
@@ -333,7 +382,7 @@ def chat_turn(reader, request, session_key, run):
                 elif content.endswith("?") and not re.search(r"[a-z0-9-]+#\d+", content):
                     reply = content
                 elif not turn.results:
-                    reply = "What would you like to brief, follow or check in the mock archive?"
+                    reply = "What would you like to brief, follow or check in the archive?"
                 break
             messages.append(response)
             progressed = False
@@ -375,6 +424,9 @@ def chat_turn(reader, request, session_key, run):
             raise
         reply = ("The database could not finish this turn." if isinstance(exc, psycopg.Error) else str(exc))
     visible = [r for r in turn.results if r.get("status") != "lookup"]
+    if any(r.get("preferences") for r in visible):
+        # The second try found the right topic, so the first miss no longer matters.
+        visible = [r for r in visible if r.get("status") != "unmatched"]
     # If a search just identified the followed story, show the actual changes, not its old coverage.
     if (visible and visible[-1]["tool"] == "what_changed" and "since" in visible[-1]
             and all(r["tool"] == "search_archive" for r in visible[:-1]) and reply in ("", NOT_ESTABLISHED)):
@@ -397,6 +449,13 @@ def chat_turn(reader, request, session_key, run):
         for key, identifier in (("articles", "slug"), ("passages", "citation_id")):
             first[key] = list({item[identifier]: item for result in searches for item in result[key]}.values())
         visible.remove(second)
+    cited = set(re.findall(r"[a-z0-9-]+#\d+", reply))
+    for result in searches:
+        if cited and not result["browse"]:
+            # Word search also returns loosely related reports. Show and remember only the stories the answer used.
+            used = {p["story_slug"] for p in result["passages"] if p["citation_id"] in cited}
+            for key in ("articles", "passages"):
+                result[key] = [item for item in result[key] if item["story_slug"] in used]
     if not visible and not reply:
         reply = "Which developing story do you mean? Please give me its name."
     choices = {}

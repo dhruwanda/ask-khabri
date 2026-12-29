@@ -1,3 +1,4 @@
+-- For the earlier tables only. The app now reads the _v3 tables, so this no longer changes what readers see.
 -- Run once in a private copy of the mock archive, after the demo reader follows air-quality.
 -- The single slug makes rerunning this script safe. A fresh copy can repeat the demo.
 WITH reporting AS (

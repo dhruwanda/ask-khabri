@@ -18,7 +18,7 @@ from news_agent import SPECS, TOOLS, chat_messages
 
 OUTPUT = Path(__file__).with_name("routing_results.xlsx")
 OUT = "OUT_OF_SCOPE"
-AIR = {"slug": "air-quality", "title": "Air quality in Nayanpur"}
+AIR = {"slug": "delhi-air-nov-2026", "title": "Delhi’s winter air"}
 
 # Each row contains a reader prompt, the expected decision and any open story context.
 CASES = [
@@ -34,7 +34,7 @@ CASES = [
     ("Write a Python script to plot air quality readings.", OUT, "open"),
     ("What has changed since I last read this story?", "what_changed", "following"),
     ("Plan a workout for me to do indoors.", OUT, "following"),
-    ("Check the claim that traffic restrictions caused the Ring Road index to fall.", "check_claim", ""),
+    ("Check the claim that traffic restrictions caused the Delhi air index to fall.", "check_claim", ""),
     ("Build me a traffic prediction app.", OUT, ""),
     ("Aaj sirf paanch khabrein dikhao.", "get_briefing", ""),
     ("Write five fictional stories for children.", OUT, ""),
@@ -48,13 +48,13 @@ CASES = [
     ("Follow my fitness routine and remind me every hour.", OUT, ""),
     ("Is there a new correction to this story since I last checked?", "what_changed", "following"),
     ("Correct the grammar in my cover letter.", OUT, ""),
-    ("Fact-check this forwarded claim that Central Ward received a payment of ₹12 crore.", "check_claim", ""),
+    ("Fact-check this forwarded claim that every SpiceJet passenger has received a refund.", "check_claim", ""),
     ("Calculate my tax on an income of ₹12 lakh.", OUT, ""),
 ]
 
 
 def ask_model(prompt, context):
-    # Send only the prompt and fictional context. Never execute the requested tools.
+    # Send only the prompt and sample context. Never execute the requested tools.
     opened = AIR if context else None
     follows = [AIR["slug"]] if context == "following" else []
     messages = chat_messages(prompt, opened, {}, follows)

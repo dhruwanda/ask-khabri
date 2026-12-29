@@ -1,4 +1,4 @@
-"""Profiles and briefings for the ask Khabri mock archive."""
+"""Profiles and briefings for the ask Khabri demo archive."""
 
 from hashlib import sha256
 from secrets import token_urlsafe
@@ -22,7 +22,7 @@ from news_agent import ChatRequest, GuestState, chat_turn
 from news_feed.feed import load_feed, mark_story_seen
 from news_search import ChangesQuery, read_article, read_passage, what_changed
 from reader_actions import (
-    BriefingOptions, FollowAction, Level, Preferences, ReaderActions, Slug, TOPIC_TAGS,
+    BriefingOptions, FollowAction, Level, Preferences, ReaderActions, Slug, Subjects, Topics, topic_list,
 )
 from whatsapp import IncomingMessage, receive_whatsapp, verified_message
 
@@ -40,8 +40,9 @@ class ArchiveRequest(BaseModel):
     personal: bool = False
     minutes: int | None = Field(default=None, ge=1, le=60)
     story_count: int | None = Field(default=None, ge=1, le=50)
-    level: Literal["Plain", "Standard", "Professional", "Technical"] | None = None
-    topics: list[str] | None = Field(default=None, max_length=16)
+    level: Level | None = None
+    topics: Topics | None = None
+    subjects: Subjects | None = None
     following: dict[str, AwareDatetime | None] | None = Field(default=None, max_length=50)
     previous_visit: AwareDatetime | None = None
 
@@ -130,7 +131,10 @@ def sign_out(request: Request, response: Response):
 @app.put("/api/profile", status_code=204)
 def save_preferences(preferences: Preferences, request: Request):
     dsn = database_url()
-    ReaderActions(dsn, signed_in(request, dsn)).update_preferences(preferences)
+    try:
+        ReaderActions(dsn, signed_in(request, dsn)).update_preferences(preferences)
+    except ValueError:
+        raise HTTPException(422, "Choose topics from the briefing settings.") from None
 
 
 @app.post("/api/follows", status_code=204)
@@ -150,9 +154,7 @@ def update_follow(change: FollowRequest, request: Request):
 def guest_feed(dsn, settings: ArchiveRequest):
     if settings.minutes is not None and settings.story_count is not None:
         raise HTTPException(422, "Choose either a reading time or a story count.")
-    tags = None if settings.topics is None else frozenset(
-        tag for topic in settings.topics for tag in TOPIC_TAGS.get(topic, ())
-    )
+    tags = None if settings.topics is None else topic_list(dsn).tags_of(settings.topics, settings.subjects)
     return load_feed(
         dsn, GUEST_READER, mode="briefing", minutes=settings.minutes, story_count=settings.story_count,
         previous_visit=settings.previous_visit, preferred_tags=tags, reading_level=READING_LEVELS.get(settings.level),
@@ -169,12 +171,12 @@ def archive(settings: ArchiveRequest, request: Request):
         profile = signed_in(request, dsn)
         try:
             options = BriefingOptions(minutes=settings.minutes, story_count=settings.story_count,
-                                      topics=settings.topics, level="Professional" if settings.level == "Technical" else settings.level)
+                                      topics=settings.topics, level=settings.level)
         except ValueError:
             raise HTTPException(422, "Check the requested briefing settings.") from None
         return ReaderActions(dsn, profile).get_briefing(options, catalogue=True)
     except ValueError:
-        raise HTTPException(503, "The mock archive is unavailable. Check the database settings and ie_mock tables.")
+        raise HTTPException(503, "The archive is unavailable. Check the database settings and the ie_mock _v3 tables.")
 
 
 @app.get("/api/archive")
@@ -253,7 +255,7 @@ def changes(query: ChangesRequest, request: Request):
 def article(slug: Slug, level: Level = "Standard"):
     result = read_article(database_url(), slug, level)
     if not result:
-        raise HTTPException(404, "That report is unavailable in the mock archive.")
+        raise HTTPException(404, "That report is unavailable in the demo archive.")
     return result
 
 
@@ -261,5 +263,5 @@ def article(slug: Slug, level: Level = "Standard"):
 def passage(article_slug: Slug, position: Annotated[int, Query(ge=1, le=10000)]):
     result = read_passage(database_url(), article_slug, position)
     if not result:
-        raise HTTPException(404, "That passage is unavailable in the mock archive.")
+        raise HTTPException(404, "That passage is unavailable in the demo archive.")
     return result
