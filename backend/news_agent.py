@@ -11,7 +11,7 @@ from pydantic import AwareDatetime, Field, ValidationError
 import psycopg
 
 from check_claim import ClaimRequest, check_claim
-from llm import MAX_MODEL_CALLS, ModelUnavailable, TurnLimit, as_json, search_size, tool_spec
+from llm import ModelUnavailable, TurnLimit, as_json, model_call_limit, search_size, tool_spec
 from news_search import (
     EVIDENCE_RULES, ArchiveSearch, ChangesQuery, reports_for_model, search_archive, story_for_article, what_changed,
 )
@@ -365,7 +365,7 @@ def chat_turn(reader, request, session_key, run):
     reply = ""
     try:
         for _ in range(3):
-            if len(run.calls) >= MAX_MODEL_CALLS:
+            if len(run.calls) >= model_call_limit():
                 break
             response = run.invoke("chat", messages, SPECS)
             if not response.tool_calls:

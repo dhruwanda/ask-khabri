@@ -755,6 +755,69 @@ class ReaderAgentTests(unittest.TestCase):
                          [(8000, "low"), (8000, "low"), (4000, "low"), (16000, "medium")])
         self.assertEqual(self.gateway.requests[3]["tool_choice"], {"type": "function", "name": "Assessment"})
 
+    def check_with_openai(self, claim, *responses, **fields):
+        self.gateway.queue.extend(responses)
+        with patch.dict(os.environ, KHABRI_CHAT_MODEL="gpt-6-luna", KHABRI_KEYWORD_EXTRACTION_MODEL="gpt-6-luna",
+                        KHABRI_REASONING_MODEL="gpt-6.2-sol"):
+            response = self.reader.post("/api/check-claim", json={"text": claim, **fields})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(self.gateway.queue)
+        return response.json()
+
+    def test_web_search_finds_better_words_but_never_decides(self):
+        claim = "The airline named after clouds resumed service."
+        web = calls(("WebContext", {"terms": ["Cloudbridge", "Larkspur"], "pages": [
+            {"claim_number": 1, "url": "https://www.example.com/a", "says": "reports it"}]}))
+        web["pages_read"] = ["https://www.example.com/a"]
+        result = self.check_with_openai(claim, plan(claim, ["orbital hospital"]), assess("not_covered", "Nothing.", []),
+                                        web, assess("supported", "The log shows it.", ["airline-restart#1"]))
+        finding = result["findings"][0]
+        self.assertEqual(finding["verdict"], "supported")
+        self.assertNotIn("websites", finding)
+        search, compare = self.gateway.requests[2], self.gateway.requests[3]
+        self.assertEqual((search["model"], search["tool_choice"], search["max_tool_calls"]), ("gpt-6-luna", "auto", 3))
+        self.assertEqual([t["type"] for t in search["tools"]], ["web_search", "function"])
+        self.assertIn("web_search_call.action.sources", search["include"])
+        # The comparison sees the archive and the new words only, not what the website said.
+        self.assertNotIn("example.com", json.dumps(compare))
+
+    def test_claim_missing_from_the_archive_names_only_websites_that_were_read(self):
+        claim = "An orbital hospital opened on the Moon."
+        pages = [("https://www.example.com/a?utm=1", "reports it"), ("https://news.example.org/b", "says it is wrong"),
+                 ("https://invented.example.net/c", "reports it"), ("javascript:alert(1)", "reports it"), ("https://[broken", "reports it")]
+        web = calls(("WebContext", {"terms": ["Moon hospital"], "pages": [
+            {"claim_number": 1, "url": url, "says": says} for url, says in pages]}))
+        web["pages_read"] = ["https://example.com/a", "https://news.example.org/b", "https://unused.example.com/"]
+        result = self.check_with_openai(claim, plan(claim, ["orbital hospital"]), assess("not_covered", "Nothing.", []), web)
+        finding = result["findings"][0]
+        self.assertEqual((finding["verdict"], finding["citations"], finding["sources"]), ("not_covered", [], []))
+        self.assertEqual([site["name"] for site in finding["websites"]], ["example.com", "news.example.org"])
+        self.assertEqual(finding["explanation"], "Websites such as example.com report this while websites such as "
+                         "news.example.org say this is wrong, but the demo archive has no report on it yet, so I can’t confirm it.")
+
+        from whatsapp import claim_text
+        self.assertIn("Not in our archive", claim_text(result))
+
+    def test_claim_check_works_without_the_web(self):
+        # Groq: no web tool, four calls at most. The label still tells the reader why there is no verdict.
+        claim = "An orbital hospital opened on Mars."
+        self.gateway.queue.extend([plan(claim, ["orbital hospital"]), assess("not_covered", "Nothing.", [])])
+        finding = self.reader.post("/api/check-claim", json={"text": claim}).json()["findings"][0]
+        self.assertEqual((finding["verdict"], finding["websites"]), ("not_covered", []))
+        self.assertEqual(finding["explanation"], "The demo archive has no report on it yet, so I can’t confirm it.")
+        self.assertFalse(self.gateway.queue)
+        self.assertNotIn("web_search", json.dumps(self.gateway.requests))
+
+        # OpenAI: a failed web search does not fail the claim check.
+        claim = "An orbital hospital opened on Venus."
+        finding = self.check_with_openai(claim, plan(claim, ["orbital hospital"]), assess("not_covered", "Nothing.", []),
+                                         answer("I found nothing."))["findings"][0]
+        self.assertEqual(finding["verdict"], "not_covered")
+        # A question about an earlier date never uses today's web.
+        claim = "An orbital hospital opened on Pluto."
+        self.check_with_openai(claim, plan(claim, ["orbital hospital"]), assess("not_covered", "Nothing.", []),
+                               as_of="2026-12-09T23:59:59+05:30")
+
     def test_endpoint_offline_does_not_affect_standard_edition(self):
         with patch.dict(os.environ, KHABRI_LLM_BASE_URL=""):
             self.assertEqual(self.reader.post("/api/chat", json={"message": "My briefing"}).status_code, 503)

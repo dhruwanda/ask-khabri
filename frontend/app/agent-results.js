@@ -36,6 +36,17 @@ export function Evidence({ passage }) {
   </li>)}</ul>;
 }
 
+const verdictNames = { not_covered: 'Not in our archive' };
+
+// A website is named only when the archive has no report. It is never evidence for a verdict.
+function Explanation({ finding }) {
+  const links = new Map((finding.websites ?? []).map(site => [site.name, site.url]));
+  if (!links.size) return <p>{finding.explanation}</p>;
+  const names = [...links.keys()].sort((a, b) => b.length - a.length).map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return <p>{finding.explanation.split(new RegExp(`(${names.join('|')})`, 'g')).map((part, i) =>
+    links.has(part) ? <a key={i} href={links.get(part)} target="_blank" rel="noopener noreferrer">{part}</a> : part)}</p>;
+}
+
 function PassageLink({ passage, onOpen }) {
   return <button className="text-button source-link" onClick={() => onOpen(passage)}>
     {passage.headline} · passage {passage.position} · {passage.source_label} · {reportDate(passage.published_at)}
@@ -54,9 +65,9 @@ export function ToolResult({ result, onOpen, onEvidence }) {
       {(result.cards || result.tool === 'what_changed' || result.show_summaries) && <p>{article.summary}</p>}
     </div>)}
     {result.findings?.map((finding, index) => <section key={index} className="finding">
-      <small>{finding.kind} · {finding.verdict}</small>
+      <small>{finding.kind} · {verdictNames[finding.verdict] ?? finding.verdict}</small>
       <h3>{finding.text}</h3>
-      <p>{finding.explanation}</p>
+      <Explanation finding={finding} />
       {finding.citations.map(id => {
         const passage = passages.find(p => p.citation_id === id);
         return passage && <PassageLink key={id} passage={passage} onOpen={onEvidence} />;

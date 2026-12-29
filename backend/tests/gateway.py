@@ -20,6 +20,10 @@ def answer(text="Done."):
 def responses_body(model, message):
     """The same answer in the shape of OpenAI's Responses API, with a reasoning item first."""
     output = [{"type": "reasoning", "id": "rs_" + uuid4().hex, "summary": [], "encrypted_content": "sealed"}]
+    if message.get("pages_read"):
+        output.append({"type": "web_search_call", "id": "ws_" + uuid4().hex, "status": "completed",
+                       "action": {"type": "search", "query": "q",
+                                  "sources": [{"type": "url", "url": url} for url in message["pages_read"]]}})
     if message["content"]:
         output.append({"type": "message", "id": "msg_" + uuid4().hex, "role": "assistant", "status": "completed",
                        "content": [{"type": "output_text", "text": message["content"], "annotations": []}]})

@@ -1,7 +1,7 @@
 """All model calls, model choices and generation settings live here."""
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from hashlib import sha256
 import json
@@ -33,6 +33,11 @@ OPENAI_PURPOSES = {
     "reasoning": {"max_tokens": 16000, "timeout": 90, "reasoning_effort": "medium"},
 }
 MAX_MODEL_CALLS = 4
+# A claim missing from the archive can add a web search and one more comparison.
+MAX_MODEL_CALLS_WITH_WEB = 6
+# OpenAI runs this search itself. Only its own models offer it.
+WEB_SEARCH = {"type": "web_search", "search_context_size": "low",
+              "user_location": {"type": "approximate", "country": "IN"}}
 MAX_TOOL_CALLS = 8
 _CACHE = TTLCache(maxsize=128, ttl=900)
 _CACHE_LOCK = Lock()
@@ -66,7 +71,20 @@ def search_size(purpose):
     return (7, 3) if openai_reasoning(settings_for(purpose).model) else (4, 2)
 
 
+def web_search_available():
+    """Groq's models do not have OpenAI's tool, so claim checks there use the archive alone."""
+    return openai_reasoning(settings_for("keyword_extraction").model)
+
+
+def model_call_limit():
+    return MAX_MODEL_CALLS_WITH_WEB if web_search_available() else MAX_MODEL_CALLS
+
+
 def settings_for(purpose):
+    if purpose == "web_search":
+        # The keyword model does this job too, with more room to read pages.
+        keywords = settings_for("keyword_extraction")
+        return replace(keywords, max_tokens=max(keywords.max_tokens, 6000), timeout=max(keywords.timeout, 60))
     prefix = "KHABRI_" + purpose.upper() + "_"
     # Existing deployments may still use the original names for these two jobs.
     old_prefix = {"keyword_extraction": "KHABRI_EXTRACT_", "reasoning": "KHABRI_VERIFY_"}.get(purpose)
@@ -125,6 +143,15 @@ def as_json(value):
     return json.dumps(value, default=str, ensure_ascii=False, separators=(",", ":"))
 
 
+def _pages_read(reply):
+    """Pages OpenAI reports having consulted. The model's own list of links is not proof that it read them."""
+    actions = [item.get("action") or {} for item in reply.content
+               if isinstance(item, dict) and item.get("type") == "web_search_call"]
+    pages = [source.get("url") for action in actions for source in action.get("sources") or []]
+    pages += [action.get("url") for action in actions]
+    return list(dict.fromkeys(page for page in pages if page))
+
+
 class ModelRun:
     """One budget for the whole request, including calls made inside check_claim."""
 
@@ -135,8 +162,8 @@ class ModelRun:
         self.tools = []
         self.cache_hits = 0
 
-    def invoke(self, purpose, messages, specs, *, choose=None):
-        if len(self.calls) >= MAX_MODEL_CALLS:
+    def invoke(self, purpose, messages, specs, *, choose=None, **options):
+        if len(self.calls) >= model_call_limit():
             raise TurnLimit("The model-call limit for this request was reached.")
         settings = settings_for(purpose)
         event = {"purpose": purpose, "model": settings.model}
@@ -144,7 +171,7 @@ class ModelRun:
         started = monotonic()
         try:
             client = _client(settings, getenv("KHABRI_LLM_API_KEY", ""))
-            response = client.bind_tools(specs, tool_choice=choose).invoke(messages)
+            response = client.bind_tools(specs, tool_choice=choose, **options).invoke(messages)
             event["tokens"] = (response.usage_metadata or {}).get("total_tokens")
             event["status"] = "ok"
             return response
@@ -155,7 +182,8 @@ class ModelRun:
         finally:
             event["ms"] = round((monotonic() - started) * 1000)
 
-    def structured(self, purpose, schema, instruction, payload):
+    def structured(self, purpose, schema, instruction, payload, *, web=False):
+        """One validated answer. With web, the model may search first, and pages_read lists what it consulted."""
         # Include the actual dated passages and model settings in comparison cache keys.
         # A new correction, source, or revised passage causes a fresh assessment.
         body = as_json(payload)
@@ -166,12 +194,17 @@ class ModelRun:
             self.cache_hits += 1
             return schema.model_validate_json(cached)
         name = schema.__name__
+        specs = [tool_spec(name, schema.__doc__ or name, schema)]
+        # Forcing the answer tool would skip the search, so with web the instruction asks for it instead.
+        options = ({"choose": "auto", "max_tool_calls": 3, "include": ["web_search_call.action.sources"]}
+                   if web else {"choose": name})
         reply = self.invoke(purpose, [SystemMessage(instruction), HumanMessage(body)],
-                            [tool_spec(name, schema.__doc__ or name, schema)], choose=name)
+                            [WEB_SEARCH, *specs] if web else specs, **options)
         try:
             if len(reply.tool_calls) != 1 or reply.tool_calls[0]["name"] != name:
                 raise ValueError()
-            result = schema.model_validate(reply.tool_calls[0]["args"])
+            args = reply.tool_calls[0]["args"]
+            result = schema.model_validate(args | {"pages_read": _pages_read(reply)} if web else args)
         except (ValidationError, ValueError, KeyError, TypeError):
             raise ModelUnavailable("The model returned an incomplete structured answer. Please try again.") from None
         with _CACHE_LOCK:
