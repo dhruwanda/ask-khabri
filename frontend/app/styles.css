@@ -269,3 +269,5 @@ details p { color: var(--muted); padding-top: 7px; }
 .cited-passage { padding: .8rem 1rem; border-left: 3px solid currentColor; }
 .cited-passage h2, .finding h3 { font-size: 1rem; }
 .cited-passage blockquote { margin: .5rem 0; }
+.evidence { margin: .5rem 0; padding: 0; list-style: none; font-size: .85rem; }
+.evidence li { margin: .25rem 0; }

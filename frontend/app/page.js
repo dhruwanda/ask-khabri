@@ -5,9 +5,9 @@ import {
   ArrowLeft, ArrowRight, ArrowUp, Bookmark, Bot, ChevronDown, CircleCheck,
   Plus, ShieldCheck, SlidersHorizontal, UserRound, X,
 } from 'lucide-react';
-import { defaultPreferences } from './news';
+import { currentLevel, defaultPreferences } from './news';
 import { api, Session } from './session';
-import { CitedReply, reportDate, ToolResult, ToolTrace } from './agent-results';
+import { CitedReply, Evidence, reportDate, ToolResult, ToolTrace } from './agent-results';
 
 const primaryTopics = ['India', 'Delhi', 'Economy', 'Civic', 'Sport', 'Science'];
 const extraTopics = ['World', 'Politics', 'Technology', 'Health', 'Climate', 'Education', 'Culture', 'Business', 'Law', 'Transport'];
@@ -17,7 +17,7 @@ const briefingPresets = [5, 10, 15];
 function guestState(guest, customized, settings, following) {
   if (!guest) return null;
   const preferences = customized && settings ? {
-    topics: settings.topics, level: settings.level, time: settings.time,
+    topics: settings.topics, subjects: settings.subjects ?? [], level: settings.level, time: settings.time,
     minutes: Number(settings.minutes) || defaultPreferences.minutes,
     story_count: settings.lengthMode === 'stories' ? Number(settings.storyCount) : null,
   } : null;
@@ -115,13 +115,17 @@ function Preferences({ current, onSave, onCancel, saving, error }) {
   const submitLabel = current ? 'Save preferences' : 'Create my briefing';
   const [draft, setDraft] = useState(() => ({
     ...defaultPreferences, ...current,
-    level: current?.level === 'Technical' ? 'Professional' : current?.level ?? defaultPreferences.level,
+    subjects: current?.subjects ?? [], level: currentLevel(current?.level),
   }));
   const [expanded, setExpanded] = useState(false);
   const set = (key, value) => setDraft((old) => ({ ...old, [key]: value }));
   const setLimit = (lengthMode, key, value) => setDraft((old) => ({ ...old, lengthMode, [key]: value }));
   const toggle = (topic) => set('topics', draft.topics.includes(topic)
     ? draft.topics.filter((item) => item !== topic) : [...draft.topics, topic]);
+  // Subjects such as Railways are added in chat. Here they can be switched off and on again.
+  const [picked] = useState(draft.subjects);
+  const toggleSubject = (name) => set('subjects', draft.subjects.includes(name)
+    ? draft.subjects.filter((item) => item !== name) : [...draft.subjects, name]);
   const topicChip = (topic) => <button className="chip" key={topic} type="button"
     aria-pressed={draft.topics.includes(topic)} onClick={() => toggle(topic)}>{topic}</button>;
 
@@ -133,6 +137,8 @@ function Preferences({ current, onSave, onCancel, saving, error }) {
         <legend>Topics you care about</legend>
         <div className="choices">
           {primaryTopics.map(topicChip)}
+          {picked.map((name) => <button className="chip" key={name} type="button"
+            aria-pressed={draft.subjects.includes(name)} onClick={() => toggleSubject(name)}>{name}</button>)}
           <button className="more-topics" type="button" aria-expanded={expanded}
             aria-controls="extra-topics" onClick={() => setExpanded(!expanded)}>
             {expanded ? 'Fewer topics' : 'More topics'} <ChevronDown size={14} />
@@ -153,7 +159,7 @@ function Preferences({ current, onSave, onCancel, saving, error }) {
         <div className="form-select">
           <label htmlFor="read-level">Reading level</label>
           <select id="read-level" value={draft.level} onChange={(event) => set('level', event.target.value)}>
-            {['Plain', 'Standard', 'Professional'].map((level) => <option key={level}>{level}</option>)}
+            {['Simple', 'Standard', 'Professional'].map((level) => <option key={level}>{level}</option>)}
           </select>
         </div>
         <div className="form-select">
@@ -229,7 +235,8 @@ function NewsApp({ profile, leave, signup }) {
     try {
       const saved = JSON.parse(window.localStorage.getItem(localKey) || '{}');
       if (saved.preferences) {
-        setPreferences(saved.preferences);
+        setPreferences({ ...saved.preferences, subjects: saved.preferences.subjects ?? [],
+          level: currentLevel(saved.preferences.level) });
         setGuestCustomized(true);
       }
       if (saved.following && !Array.isArray(saved.following)) setFollows(saved.following);
@@ -256,9 +263,9 @@ function NewsApp({ profile, leave, signup }) {
     if (!restored) return;
     const controller = new AbortController();
     setArchiveError('');
-    const { topics, level, lengthMode, minutes, storyCount } = preferences ?? defaultPreferences;
+    const { topics, subjects, level, lengthMode, minutes, storyCount } = preferences ?? defaultPreferences;
     const limit = lengthMode === 'stories' ? { story_count: Number(storyCount) } : { minutes: Number(minutes) };
-    const guestSettings = guestCustomized ? { topics, level, ...limit } : {};
+    const guestSettings = guestCustomized ? { topics, subjects, level, ...limit } : {};
     api('archive', {
       method: 'POST',
       body: guest ? { ...guestSettings, following: follows } : { personal: true },
@@ -296,7 +303,7 @@ function NewsApp({ profile, leave, signup }) {
     const latest = reports.find((article) => ['update', 'correction'].includes(article.role));
     const cutoff = following[slug] ?? edition?.last_visit_at;
     return { slug, reports, latest, unread: latest && cutoff && Date.parse(latest.published_at) > Date.parse(cutoff) };
-  });
+  }).filter((story) => story.reports.length); // A guest's browser can follow a story that has left the archive.
   const followedUpdates = followedStories.filter((story) => story.unread)
     .sort((first, second) => Date.parse(second.latest.published_at) - Date.parse(first.latest.published_at));
   const orderedSuggestions = useMemo(() => {
@@ -450,8 +457,9 @@ function NewsApp({ profile, leave, signup }) {
   const opened = screen.article ?? catalogue.find((article) => article.slug === screen.id) ?? (screen.evidence ? {
     slug: screen.evidence.article_slug, story_slug: screen.evidence.story_slug,
     headline: screen.evidence.headline, published_at: screen.evidence.published_at,
-    section: 'Reporting', is_mock: true, questions: [],
+    section: 'Reporting', record_type: 'demo', questions: [],
   } : null);
+  const topicNames = [...(preferences?.topics ?? []), ...(preferences?.subjects ?? [])];
   const archiveAvailable = edition && !archiveError;
   const storyLabel = `${brief.length} ${brief.length === 1 ? 'story' : 'stories'}`;
   const budgetLabel = edition?.budget_minutes != null ? ` · ${edition.budget_minutes}-minute budget` : '';
@@ -465,7 +473,7 @@ function NewsApp({ profile, leave, signup }) {
         const minutes = Number(choices.minutes);
         const validMinutes = Number.isInteger(minutes) && minutes >= 1 && minutes <= 60;
         const preferences = {
-          topics: choices.topics, level: choices.level, time: choices.time,
+          topics: choices.topics, subjects: choices.subjects, level: choices.level, time: choices.time,
           minutes: validMinutes ? minutes : defaultPreferences.minutes,
           story_count: inMinutes ? null : Number(choices.storyCount),
         };
@@ -507,8 +515,8 @@ function NewsApp({ profile, leave, signup }) {
             {screen.view === 'chat' && (
               <>
                 <div className="chat-header">
-                  <div className="agent-label"><span className="agent-avatar"><Bot size={15} /></span><span>Khabri · Mock archive</span></div>
-                  <button className="following text-button" onClick={() => go('following')}><Bookmark size={13} /> Following</button>
+                  <div className="agent-label"><span className="agent-avatar"><Bot size={15} /></span><span>Khabri · Demo archive</span></div>
+                  <button className="following text-button" onClick={() => go('following')}><Bookmark size={13} /> Stories you follow</button>
                 </div>
                 {restored && (preferences ? (
                   <>
@@ -517,7 +525,7 @@ function NewsApp({ profile, leave, signup }) {
                         <div className="kicker">TODAY</div>
                         <h1>{archiveAvailable ? 'Your daily brief is ready.' : archiveError ? 'Briefing unavailable.' : 'Preparing your briefing…'}</h1>
                         <p>{archiveAvailable
-                          ? `${storyLabel} · ${preferences.topics.length} ${preferences.topics.length === 1 ? 'topic' : 'topics'} · ${followedUpdates.length} new ${followedUpdates.length === 1 ? 'development' : 'developments'}`
+                          ? `${storyLabel} · ${topicNames.length} ${topicNames.length === 1 ? 'topic' : 'topics'} · ${followedUpdates.length} new ${followedUpdates.length === 1 ? 'development' : 'developments'}`
                           : archiveError}</p>
                         {archiveError && <button className="text-button retry-brief" onClick={() => setRefresh((value) => value + 1)}>Try again</button>}
                       </div>
@@ -560,8 +568,8 @@ function NewsApp({ profile, leave, signup }) {
                   <div className="compact-actions profile-actions">
                     <button className="compact-action" aria-label="Edit briefing preferences"
                       onClick={() => go('preferences', { previous: screen })}>Preferences</button>
-                    <button className="compact-action" aria-label="Following stories"
-                      onClick={() => go('following', { previous: screen })}>Following</button>
+                    <button className="compact-action" aria-label="Stories you follow"
+                      onClick={() => go('following', { previous: screen })}>Stories you follow</button>
                     {guest && <button className="compact-action" onClick={signup}>Sign up</button>}
                     <button className="compact-action" onClick={signOut} disabled={signingOut}>
                       {guest ? 'Exit guest' : 'Sign out'}
@@ -569,9 +577,9 @@ function NewsApp({ profile, leave, signup }) {
                   </div>
                 </div>
                 <div className="profile-topics">
-                  <h2>Followed topics</h2>
-                  {preferences?.topics.length ? <ul className="topic-list">
-                    {preferences.topics.map((topic) => <li key={topic} className="chip">{topic}</li>)}
+                  <h2>Topics</h2>
+                  {topicNames.length ? <ul className="topic-list">
+                    {topicNames.map((topic) => <li key={topic} className="chip">{topic}</li>)}
                   </ul> : <p>No topics selected.</p>}
                 </div>
                 {actionError && <p className="action-error" role="alert">{actionError}</p>}
@@ -590,7 +598,7 @@ function NewsApp({ profile, leave, signup }) {
               <button className="text-button back" onClick={() => screen.previous ? go('profile') : openChat()}>
                 <ArrowLeft size={16} /> {screen.previous ? 'Profile' : 'Khabri'}
               </button>
-              <h1>Following</h1>
+              <h1>Stories you follow</h1>
               {followedStories.length ? followedStories.map(({ slug, reports, latest }) =>
                 <section className="follow-item" key={slug}>
                   <h2>{reports[0]?.story_title ?? slug}</h2>
@@ -601,7 +609,7 @@ function NewsApp({ profile, leave, signup }) {
             </>}
 
             {screen.view === 'changes' && <>
-              <button className="text-button back" onClick={() => setScreen(screen.previous)}><ArrowLeft size={16} /> Following</button>
+              <button className="text-button back" onClick={() => setScreen(screen.previous)}><ArrowLeft size={16} /> Stories you follow</button>
               <h1>{catalogue.find(a => a.story_slug === screen.slug)?.story_title ?? screen.slug}</h1>
               {changes ? <ToolResult result={{ ...changes, tool: 'what_changed' }} onOpen={openStory} onEvidence={openEvidence} />
                 : <p role="status">Loading developments…</p>}
@@ -614,13 +622,13 @@ function NewsApp({ profile, leave, signup }) {
 
             {screen.view === 'article' && opened && <>
               <button className="text-button back" onClick={() => setScreen(screen.previous)}><ArrowLeft size={16} /> Back</button>
-              <p className="kicker">{opened.section} · {opened.is_mock ? 'MOCK ARCHIVE' : 'ARCHIVE'}</p>
+              <p className="kicker">{opened.section} · {opened.record_type === 'demo' ? 'DEMO RECORD' : 'ARCHIVE'}</p>
               <h1 className="article-headline">{opened.headline}</h1>
               <small>Published {reportDate(opened.published_at)}</small>
               {screen.evidence && <aside className="cited-passage" aria-label="Supporting passage">
                 <h2>Passage {screen.evidence.position}</h2>
                 <blockquote>{screen.evidence.passage}</blockquote>
-                <p>{screen.evidence.source_label} · {screen.evidence.source_type}</p>
+                <Evidence passage={screen.evidence} />
                 <small>Source available {reportDate(screen.evidence.source_public_at)}</small>
                 <small>Reported event date {screen.evidence.event_on}</small>
                 {screen.evidence.revised_at && <small>Article revised {reportDate(screen.evidence.revised_at)}</small>}

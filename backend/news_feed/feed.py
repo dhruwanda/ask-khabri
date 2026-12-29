@@ -16,23 +16,26 @@ from .ranking import MAX_CANDIDATES, Article, Mode, Reader, rank_cards
 
 _PROFILE_SQL = """
 SELECT r.reading_level, r.briefing_minutes, r.last_visit_at,
-       ARRAY(SELECT t.tag FROM ie_mock.reader_tags t WHERE t.reader_id = r.reader_id) AS preferred_tags
-FROM ie_mock.readers AS r
+       ARRAY(SELECT t.tag FROM ie_mock.reader_interests_v3 t WHERE t.reader_id = r.reader_id) AS preferred_tags
+FROM ie_mock.readers_v3 AS r
 WHERE r.reader_id = %s
 """
 
+# The latest reports, plus every report of a followed story so its history stays readable.
 _CARDS_SQL = """
-SELECT slug, story_slug, story_title, card_headline, section, role, is_mock,
+SELECT slug, story_slug, story_title, card_headline, section, role, record_type,
        published_at, editorial_priority, tags, summaries, questions,
-       CASE WHEN %s THEN (SELECT body FROM ie_mock.archive_articles a WHERE a.slug = c.slug) END AS body
-FROM ie_mock.cards c
-WHERE coalesce(c.revised_at,c.published_at) <= %s
+       CASE WHEN %(body)s THEN (SELECT body FROM ie_mock.archive_articles_v3 a WHERE a.slug = c.slug) END AS body
+FROM ie_mock.cards_v3 c
+WHERE coalesce(c.revised_at,c.published_at) <= %(now)s
+  AND (c.story_slug = ANY(%(followed)s) OR c.slug IN (
+      SELECT slug FROM ie_mock.articles_v3 WHERE coalesce(revised_at,published_at) <= %(now)s
+      ORDER BY published_at DESC, slug LIMIT %(latest)s))
 ORDER BY c.published_at DESC, c.slug
-LIMIT %s
 """
 
 _FOLLOWS_SQL = """
-SELECT story_slug, last_seen_at FROM ie_mock.story_follows WHERE reader_id = %s
+SELECT story_slug, last_seen_at FROM ie_mock.story_follows_v3 WHERE reader_id = %s
 """
 
 
@@ -45,14 +48,14 @@ def follow_story(database_url: str, reader_id: str, story_slug: str) -> dict:
     """Save an explicitly requested follow without resetting an existing last-seen time."""
     with psycopg.connect(database_url, row_factory=dict_row, connect_timeout=10) as connection:
         if connection.execute(_PROFILE_SQL, (reader_id,)).fetchone() is None:
-            raise ValueError("Reader profile was not found in ie_mock.readers")
+            raise ValueError("Reader profile was not found in ie_mock.readers_v3")
         if not connection.execute(
-            "SELECT 1 FROM ie_mock.stories WHERE slug = %s", (story_slug,)
+            "SELECT 1 FROM ie_mock.stories_v3 WHERE slug = %s", (story_slug,)
         ).fetchone():
             raise ValueError("Story was not found. Use a story slug from the archive.")
         saved = connection.execute(
             """
-            INSERT INTO ie_mock.story_follows (reader_id, story_slug, last_seen_at)
+            INSERT INTO ie_mock.story_follows_v3 (reader_id, story_slug, last_seen_at)
             VALUES (%s, %s, now())
             ON CONFLICT (reader_id, story_slug) DO NOTHING
             RETURNING last_seen_at
@@ -75,7 +78,7 @@ def mark_story_seen(
         if article_slug is not None:
             # Opening a report marks only eligible material from this story as read.
             article = connection.execute("""
-                SELECT published_at FROM ie_mock.articles
+                SELECT published_at FROM ie_mock.articles_v3
                 WHERE slug=%s AND story_slug=%s AND role IN ('update','correction')
                   AND coalesce(revised_at,published_at)<=now()
             """, (article_slug, story_slug)).fetchone()
@@ -84,7 +87,7 @@ def mark_story_seen(
             seen_through = article["published_at"]
         row = connection.execute(
             """
-            UPDATE ie_mock.story_follows
+            UPDATE ie_mock.story_follows_v3
             SET last_seen_at = greatest(last_seen_at, least(coalesce(%s, now()), now()))
             WHERE reader_id = %s AND story_slug = %s
             RETURNING last_seen_at
@@ -121,15 +124,18 @@ def load_feed(
         now = connection.execute("SELECT transaction_timestamp() AS now").fetchone()["now"]
         profile = connection.execute(_PROFILE_SQL, (reader_id,)).fetchone()
         if profile is None:
-            raise ValueError("Reader profile was not found in ie_mock.readers")
-        rows = connection.execute(_CARDS_SQL, (include_catalogue, now, MAX_CANDIDATES)).fetchall()
-        follows = connection.execute(_FOLLOWS_SQL, (reader_id,)).fetchall() if mode == "briefing" and followed_stories is None else []
+            raise ValueError("Reader profile was not found in ie_mock.readers_v3")
+        if followed_stories is None:
+            follows = connection.execute(_FOLLOWS_SQL, (reader_id,)).fetchall() if mode == "briefing" else []
+            followed_stories = {row["story_slug"]: row["last_seen_at"] for row in follows}
+        rows = connection.execute(_CARDS_SQL, {
+            "body": include_catalogue, "now": now, "latest": MAX_CANDIDATES, "followed": list(followed_stories),
+        }).fetchall()
 
-    saved_follows = {row["story_slug"]: row["last_seen_at"] for row in follows}
     reader = Reader(frozenset(profile["preferred_tags"]) if preferred_tags is None else preferred_tags,
                     reading_level or profile["reading_level"],
                     profile["briefing_minutes"], previous_visit or profile["last_visit_at"],
-                    saved_follows if followed_stories is None else followed_stories)
+                    followed_stories)
     rows_by_slug = {row["slug"]: row for row in rows}
     articles = [
         Article(row["slug"], row["story_slug"], row["section"], row["published_at"],
@@ -147,7 +153,7 @@ def load_feed(
             "summary": article.summary,
             "section": article.section,
             "role": row["role"],
-            "is_mock": row["is_mock"],
+            "record_type": row["record_type"],
             "published_at": article.published_at.isoformat(),
             "tags": list(article.tags),
             "questions": card_questions(row["questions"], reader.reading_level),

@@ -25,7 +25,7 @@ Khabri explores four broad objectives:
 
 Beyond answering questions, the agent can interpret instructions, select tools, reason over their results and take actions that change the reader's future experience.
 
-> Give me five stories today. From tomorrow, keep my briefing to ten minutes, and follow the Nayanpur air-quality story.
+> Give me five stories today. From tomorrow, keep my briefing to ten minutes, and follow the SpiceJet story.
 
 The agent distinguishes a one-off request from a standing instruction, resolves the story, updates the reader's preferences and assembles a briefing. It can ask for clarification if the intended story is ambiguous. Saved preferences and follows persist across sessions.
 
@@ -40,7 +40,7 @@ A bounded LangChain tool-calling loop exposes seven tools across six product cap
 | Simplification | Prepared language variants, available through briefing and archive retrieval |
 | Claim verification | `check_claim` — a bounded evidence investigation |
 
-The LLM decides which operations to invoke; Python validates and executes them against the authenticated reader's profile. Persistent reader memory is separate from short-term conversational context. Preferred delivery times can be saved, although scheduled delivery is not implemented yet.
+The LLM decides which operations to invoke; Python validates and executes them against the authenticated reader's profile. Readers can name a topic in their own words: “trains” becomes Railways, and an unclear or unknown word is asked about, never guessed. Persistent reader memory is separate from short-term conversational context. Preferred delivery times can be saved, although scheduled delivery is not implemented yet.
 
 ## Product and design choices
 
@@ -62,13 +62,13 @@ A developing event can have multiple reports, explainers, corrections and genuin
 
 ### Simplification and inquiry
 
-Articles have prepared Plain, Standard and Professional summaries, along with three questions and evidence-linked answers. Reading difficulty is independent of the reading budget. The aim is to simplify language without sacrificing numbers, dates, attribution or uncertainty, and to help readers ask questions beyond the headline.
+Articles have prepared Simple, Standard and Professional summaries, along with three questions and evidence-linked answers. Reading difficulty is independent of the reading budget. The aim is to simplify language without sacrificing numbers, dates, attribution or uncertainty, and to help readers ask questions beyond the headline.
 
 ### Claim verification
 
-The checker identifies up to three propositions from pasted text, retrieves dated evidence through PostgreSQL full-text search and uses an LLM to assess each as supported, contradicted, disputed or unresolved. It can refine its search once when evidence is insufficient. Citations are checked against retrieved passages, and underlying sources are identified so repeated reporting is not mistaken for independent corroboration. Date-aware retrieval distinguishes what was known at a given time from subsequent reporting.
+The checker identifies up to three propositions from pasted text, retrieves dated evidence through PostgreSQL full-text search and uses an LLM to assess each as supported, contradicted, disputed or unresolved. It can refine its search once when evidence is insufficient. Every passage records whether each fact is confirmed, claimed, disputed or not known, and a verdict can never be firmer than the evidence it cites. The checker always reads the latest reports of the same story, and the newest one that addresses the claim decides. Citations are checked against retrieved passages, and underlying sources are identified so repeated reporting is not mistaken for independent corroboration. Date-aware retrieval distinguishes what was known at a given time from subsequent reporting.
 
-For example, in the fictional Nayanpur story, the Ring Road air-quality index fell from 278 to 172 between 5 and 8 December. The measured decline is supported, but whether traffic restrictions caused it remains unresolved. This is an assessment against the mock archive, not an unrestricted fact-check of the internet.
+For example, one December report covers a dispute over how many bollards stand on the Yamuna floodplain: 398 or 212. Khabri reports it as disputed and gives both counts. This is an assessment against the demo archive, not an unrestricted fact-check of the internet.
 
 ## Architecture
 
@@ -98,11 +98,11 @@ A normal briefing requires **zero LLM calls**: prepared summaries and answers ar
 
 Code: [agent](backend/news_agent.py) · [ranking](backend/news_feed/ranking.py) · [retrieval](backend/news_search.py) · [verification](backend/check_claim.py) · [model configuration](backend/llm.py).
 
-## Mock newsroom archive
+## Demo newsroom archive
 
-The prototype uses **25 fictional articles across 11 developing stories**, with varying publication dates, urgency, updates, contextual reports and supporting sources. The PostgreSQL archive stores story and article data, topic associations, searchable evidence passages with provenance, prepared summaries and questions, and reader preferences, follows and account state.
+The prototype uses **450 demo records across 394 stories**, covering real events from October to December 2026. They were written for this project in fresh words and are labelled as demo records. They are not Indian Express reporting. The PostgreSQL archive stores story and article data, topic associations, searchable evidence passages with a source and status for each fact, two levels of topics, prepared summaries and questions, and reader preferences, follows and account state.
 
-The relational structure allows multiple readers to follow the same story independently and multiple articles or passages to reference the same source. In production, an authorised newsroom feed or export would replace this fictional corpus. The demo does not access live Indian Express content or subscription systems.
+The relational structure allows multiple readers to follow the same story independently and multiple articles or passages to reference the same source. In production, an authorised newsroom feed or export would replace this demo corpus. The demo does not access live Indian Express content or subscription systems.
 
 ## WhatsApp as a second distribution channel
 
