@@ -7,6 +7,7 @@ from hashlib import sha256
 import json
 import logging
 from os import getenv
+import re
 from threading import Lock
 from time import monotonic
 
@@ -23,6 +24,13 @@ PURPOSES = {
     "chat": {"max_tokens": 850, "temperature": 0.0, "timeout": 20},
     "keyword_extraction": {"max_tokens": 500, "temperature": 0.0, "timeout": 15},
     "reasoning": {"max_tokens": 1400, "temperature": 0.0, "timeout": 30},
+}
+# OpenAI's GPT-5 and later think before answering. The thinking counts towards the token limit, so
+# these limits are far above the visible answer. Any value can still be set in the backend settings.
+OPENAI_PURPOSES = {
+    "chat": {"max_tokens": 8000, "timeout": 45, "reasoning_effort": "low"},
+    "keyword_extraction": {"max_tokens": 4000, "timeout": 30, "reasoning_effort": "low"},
+    "reasoning": {"max_tokens": 16000, "timeout": 90, "reasoning_effort": "medium"},
 }
 MAX_MODEL_CALLS = 4
 MAX_TOOL_CALLS = 8
@@ -48,8 +56,12 @@ class ModelSettings:
     reasoning_effort: str | None
 
 
+def openai_reasoning(model):
+    """GPT-5 and later by OpenAI's own names. Groq's openai/gpt-oss models are not among them."""
+    return re.match(r"gpt-([5-9]|\d\d)(?!.*chat)", model.lower()) is not None
+
+
 def settings_for(purpose):
-    defaults = PURPOSES[purpose]
     prefix = "KHABRI_" + purpose.upper() + "_"
     # Existing deployments may still use the original names for these two jobs.
     old_prefix = {"keyword_extraction": "KHABRI_EXTRACT_", "reasoning": "KHABRI_VERIFY_"}.get(purpose)
@@ -64,6 +76,7 @@ def settings_for(purpose):
     model = setting("MODEL") or getenv("KHABRI_MODEL", "")
     if not url or not model:
         raise ModelUnavailable("Chat and claim checking need a model endpoint and model name in the backend settings.")
+    defaults = PURPOSES[purpose] | (OPENAI_PURPOSES[purpose] if openai_reasoning(model) else {})
     try:
         raw = setting("TEMPERATURE", str(defaults["temperature"]))
         temperature = None if raw.lower() in ("", "omit") else float(raw)
@@ -73,7 +86,7 @@ def settings_for(purpose):
             raise ValueError()
     except ValueError:
         raise ModelUnavailable("Check the model parameters in the backend settings.") from None
-    return ModelSettings(url, model, temperature, tokens, timeout, setting("REASONING_EFFORT") or None)
+    return ModelSettings(url, model, temperature, tokens, timeout, setting("REASONING_EFFORT") or defaults.get("reasoning_effort"))
 
 
 @lru_cache(maxsize=6)
@@ -82,6 +95,14 @@ def _client(settings, key):
     from langchain_openai import ChatOpenAI
 
     options = {"reasoning_effort": settings.reasoning_effort} if settings.reasoning_effort else {}
+    if openai_reasoning(settings.model):
+        # GPT-6 models call tools only through the Responses API and reject a temperature while reasoning.
+        # Nothing is stored at OpenAI, so each turn's encrypted reasoning travels back with its tool results.
+        return ChatOpenAI(
+            base_url=settings.base_url, api_key=key or "local", model=settings.model,
+            max_tokens=settings.max_tokens, timeout=settings.timeout, max_retries=0,
+            use_responses_api=True, store=False, include=["reasoning.encrypted_content"], **options,
+        )
     return ChatOpenAI(
         base_url=settings.base_url, api_key=key or "local", model=settings.model,
         temperature=settings.temperature, max_tokens=settings.max_tokens, timeout=settings.timeout,

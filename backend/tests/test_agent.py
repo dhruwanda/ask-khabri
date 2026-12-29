@@ -14,7 +14,7 @@ import psycopg
 from main import app
 from accounts import SESSION_COOKIE
 from news_agent import _context_signer
-from llm import settings_for
+from llm import openai_reasoning, settings_for
 from gateway import TestGateway, answer, calls
 from news_search import ArchiveSearch, search_archive
 
@@ -65,6 +65,7 @@ class ReaderAgentTests(unittest.TestCase):
     def setUp(self):
         self.gateway.queue.clear()
         self.gateway.requests.clear()
+        self.gateway.paths.clear()
         self.accounts = []
         self.reader, self.name = self.signup()
 
@@ -730,6 +731,29 @@ class ReaderAgentTests(unittest.TestCase):
             with psycopg.connect(TEST_DB) as conn:
                 conn.execute("DELETE FROM ie_mock.articles_v3 WHERE slug=%s", (slug,))
                 conn.execute("DELETE FROM ie_mock.sources_v3 WHERE slug=%s", (slug + "-notice",))
+
+    def test_openai_models_use_the_responses_api_and_carry_their_reasoning(self):
+        self.assertFalse(openai_reasoning("openai/gpt-oss-120b"))
+        with patch.dict(os.environ, KHABRI_CHAT_MODEL="gpt-6.1-terra", KHABRI_KEYWORD_EXTRACTION_MODEL="gpt-6.1-terra",
+                        KHABRI_REASONING_MODEL="gpt-6.2-sol"):
+            result = self.chat("Which destination had a flight land?",
+                               calls(("search_archive", {"terms": ["Cloudbridge"]})),
+                               answer("A flight landed at Larkspur. airline-restart#1"))
+            self.assertIn("Larkspur", result["reply"])
+            claim = "A flight landed at Larkspur on 10 December."
+            self.gateway.queue.extend([plan(claim, ["Larkspur"]), assess("supported", "The log shows it.", ["airline-restart#1"])])
+            checked = self.reader.post("/api/check-claim", json={"text": claim}).json()
+            self.assertEqual(checked["findings"][0]["verdict"], "supported")
+        self.assertEqual(set(self.gateway.paths), {"/v1/responses"})
+        for body in self.gateway.requests:
+            self.assertNotIn("temperature", body)
+            self.assertIs(body["store"], False)
+        second = self.gateway.requests[1]["input"]
+        self.assertEqual([i["encrypted_content"] for i in second if i.get("type") == "reasoning"], ["sealed"])
+        self.assertIn("function_call_output", [i.get("type") for i in second])
+        self.assertEqual([(b["max_output_tokens"], b["reasoning"]["effort"]) for b in self.gateway.requests],
+                         [(8000, "low"), (8000, "low"), (4000, "low"), (16000, "medium")])
+        self.assertEqual(self.gateway.requests[3]["tool_choice"], {"type": "function", "name": "Assessment"})
 
     def test_endpoint_offline_does_not_affect_standard_edition(self):
         with patch.dict(os.environ, KHABRI_LLM_BASE_URL=""):
