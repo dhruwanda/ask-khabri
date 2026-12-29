@@ -113,7 +113,8 @@ h1.article-headline { font-size: clamp(16px, 3vw, 18px); line-height: 1.28; lett
 .article-list { margin-top: 8px; }
 .caught-up { display: flex; gap: 6px; align-items: center; margin: 13px 0 4px; color: var(--muted); }
 .back { margin-bottom: 7px; }
-.article-body { font: 400 15px/1.6 var(--ui-font); max-width: 62ch; margin-bottom: 10px; white-space: pre-line; }
+.article-body { font: 400 13px/1.65 var(--ui-font); max-width: 80ch; margin: 12px 0 10px; }
+.article-body p + p { margin-top: 12px; }
 .article-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 22px; }
 .questions-title { font-size: 16px; margin-bottom: 8px; }
 details { border-top: 1px solid var(--line); padding: 11px 0; }
@@ -263,11 +264,15 @@ details p { color: var(--muted); padding-top: 7px; }
 .tool-result p, .sources p { margin: .4rem 0; white-space: pre-line; }
 .result-story, .finding, .cited-passage { margin: .75rem 0; }
 .result-story .text-button, .source-link { text-align: left; }
-.source-link { display: block; margin: .5rem 0; }
+.source-link { color: var(--accent); }
+.source-link:hover { text-decoration: underline; }
+.source-links { margin: .3rem 0; padding: 0; list-style: none; display: grid; gap: .3rem; }
+.finding a { color: var(--accent); }
+.finding + .finding { border-top: 1px solid var(--line); padding-top: .6rem; }
+.check-result .finding p { margin: 0 0 .6rem; color: var(--ink); }
 .sources { margin-top: .6rem; font-size: .85rem; }
 .sources summary { cursor: pointer; }
 .cited-passage { padding: .8rem 1rem; border-left: 3px solid currentColor; }
-.cited-passage h2, .finding h3 { font-size: 1rem; }
-.cited-passage blockquote { margin: .5rem 0; }
-.evidence { margin: .5rem 0; padding: 0; list-style: none; font-size: .85rem; }
+.cited-passage blockquote { margin: .4rem 0; font-style: italic; }
+.evidence { margin: .5rem 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
 .evidence li { margin: .25rem 0; }

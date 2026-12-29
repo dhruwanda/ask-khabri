@@ -5,9 +5,9 @@ import {
   ArrowLeft, ArrowRight, ArrowUp, Bookmark, Bot, ChevronDown, CircleCheck,
   Plus, ShieldCheck, SlidersHorizontal, UserRound, X,
 } from 'lucide-react';
-import { currentLevel, defaultPreferences } from './news';
+import { currentLevel, defaultPreferences, readingParagraphs } from './news';
 import { api, Session } from './session';
-import { CitedReply, Evidence, reportDate, ToolResult, ToolTrace } from './agent-results';
+import { CitedReply, Evidence, reportDate, sourceNumbers, ToolResult, ToolTrace } from './agent-results';
 
 const primaryTopics = ['India', 'Delhi', 'Economy', 'Civic', 'Sport', 'Science'];
 const extraTopics = ['World', 'Politics', 'Technology', 'Health', 'Climate', 'Education', 'Culture', 'Business', 'Law', 'Transport'];
@@ -382,15 +382,15 @@ function NewsApp({ profile, leave, signup }) {
     }
   }
 
-  function openEvidence(passage) {
-    openStory(passage.article_slug, false, passage);
+  function openEvidence(passages) {
+    openStory(passages[0].article_slug, false, passages);
   }
 
   async function showAnswerSource(id) {
     const [slug, position] = id.split('#');
     try {
       const passage = await api('passage?' + new URLSearchParams({ article_slug: slug, position }));
-      openEvidence(passage);
+      openEvidence([passage]);
     } catch (error) {
       setActionError(error.message);
     }
@@ -542,16 +542,19 @@ function NewsApp({ profile, leave, signup }) {
                   </>
                 ) : <Preferences onSave={savePreferences} saving={saving} error={actionError} />)}
                 <div className="messages" aria-live="polite">
-                  {messages.map((message, index) => <div key={index} className="exchange">
-                    <p className="user-bubble">{message.question}</p>
-                    <div className="reply-bubble">
-                      {message.pending && <p role="status">Looking into that…</p>}
-                      {message.reply && <CitedReply message={message} onOpen={openEvidence} />}
-                      {message.results?.map((result, i) => <ToolResult key={i} result={result}
-                        onOpen={openStory} onEvidence={openEvidence} />)}
-                      <ToolTrace trace={message.trace} />
-                    </div>
-                  </div>)}
+                  {messages.map((message, index) => {
+                    const numbers = sourceNumbers(message.results, message.reply);
+                    return <div key={index} className="exchange">
+                      <p className="user-bubble">{message.question}</p>
+                      <div className="reply-bubble">
+                        {message.pending && <p role="status">Looking into that…</p>}
+                        {message.reply && <CitedReply message={message} numbers={numbers} onOpen={openEvidence} />}
+                        {message.results?.map((result, i) => <ToolResult key={i} result={result} numbers={numbers}
+                          onOpen={openStory} onEvidence={openEvidence} />)}
+                        <ToolTrace trace={message.trace} />
+                      </div>
+                    </div>;
+                  })}
                 </div>
               </>
             )}
@@ -625,15 +628,15 @@ function NewsApp({ profile, leave, signup }) {
               <p className="kicker">{opened.section} · {opened.record_type === 'demo' ? 'DEMO RECORD' : 'ARCHIVE'}</p>
               <h1 className="article-headline">{opened.headline}</h1>
               <small>Published {reportDate(opened.published_at)}</small>
-              {screen.evidence && <aside className="cited-passage" aria-label="Supporting passage">
-                <h2>Passage {screen.evidence.position}</h2>
-                <blockquote>{screen.evidence.passage}</blockquote>
-                <Evidence passage={screen.evidence} />
-                <small>Source available {reportDate(screen.evidence.source_public_at)}</small>
-                <small>Reported event date {screen.evidence.event_on}</small>
-                {screen.evidence.revised_at && <small>Article revised {reportDate(screen.evidence.revised_at)}</small>}
+              {screen.evidence && <aside className="cited-passage" aria-label="What the answer is based on">
+                <small>What the answer is based on</small>
+                {screen.evidence.map(passage => <div key={passage.citation_id}>
+                  <blockquote>“{passage.passage}”</blockquote>
+                  <Evidence passage={passage} />
+                </div>)}
+                {screen.evidence[0].revised_at && <small>Article revised {reportDate(screen.evidence[0].revised_at)}</small>}
               </aside>}
-              <p className="article-body">{opened.body}</p>
+              <div className="article-body">{readingParagraphs(opened.body).map((text, i) => <p key={i}>{text}</p>)}</div>
               <div className="article-actions">
                 <button className="outline" onClick={() => toggleFollow(opened.story_slug)} disabled={followBusy}>
                   <Plus size={15} /> {Object.hasOwn(following, opened.story_slug) ? 'Unfollow story' : 'Follow story'}
@@ -643,7 +646,7 @@ function NewsApp({ profile, leave, signup }) {
               <h2 className="questions-title">Three questions to ask</h2>
               {opened.questions.map(({ question, answer, evidence_id }) => <details key={evidence_id + question}>
                 <summary>{question}<ChevronDown size={16} /></summary><p>{answer}</p>
-                <button className="text-button" onClick={() => showAnswerSource(evidence_id)}>Open supporting passage</button>
+                <button className="text-button" onClick={() => showAnswerSource(evidence_id)}>Show the paragraph behind this</button>
               </details>)}
             </>}
 
