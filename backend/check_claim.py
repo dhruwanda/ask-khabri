@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, Field, StringConstraints
 
-from llm import MAX_MODEL_CALLS
+from llm import MAX_MODEL_CALLS, search_size
 from news_search import EVIDENCE_RULES, ArchiveSearch, Term, Terms, reports_for_model, search_archive
 from reader_actions import Arguments
 
@@ -105,7 +105,7 @@ def check_claim(reader, request, run):
     cutoff = request.as_of or plan.as_of
     for attempt in range(2):
         with run.tool("search_archive") as event:
-            hits = search_archive(reader.dsn, ArchiveSearch(terms=terms, as_of=cutoff))
+            hits = search_archive(reader.dsn, ArchiveSearch(terms=terms, as_of=cutoff), size=search_size("reasoning"))
             event["article_count"] = len(hits["articles"])
         articles.update((a["slug"], a) for a in hits["articles"])
         passages.update((p["citation_id"], p) for p in hits["passages"])

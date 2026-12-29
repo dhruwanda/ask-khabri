@@ -61,6 +61,11 @@ def openai_reasoning(model):
     return re.match(r"gpt-([5-9]|\d\d)(?!.*chat)", model.lower()) is not None
 
 
+def search_size(purpose):
+    """Reports, and passages from each, that the model for this job can take. Groq's base limit is 8,000 tokens a minute."""
+    return (7, 3) if openai_reasoning(settings_for(purpose).model) else (4, 2)
+
+
 def settings_for(purpose):
     prefix = "KHABRI_" + purpose.upper() + "_"
     # Existing deployments may still use the original names for these two jobs.

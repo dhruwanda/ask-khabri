@@ -112,7 +112,7 @@ def passages_for(conn, articles, cutoff, query="", *, each=3):
     """, (query, [a["slug"] for a in articles], cutoff, cutoff, each)).fetchall()
 
 
-def search_archive(dsn, request, default_level="standard", *, tags=None, every_word=False, newest_first=False):
+def search_archive(dsn, request, default_level="standard", *, tags=None, every_word=False, newest_first=False, size=(7, 3)):
     """Search by words, or list the latest report of each story carrying one of the tags.
 
     With every_word, a report must contain all the words."""
@@ -121,8 +121,8 @@ def search_archive(dsn, request, default_level="standard", *, tags=None, every_w
                   newest_first=newest_first, level=READING_LEVELS.get(request.level, default_level))
     with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=10) as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        articles = conn.execute(_ARTICLES, params).fetchall()
-        passages = passages_for(conn, articles, request.as_of, words)
+        articles = conn.execute(_ARTICLES, params).fetchall()[:size[0]]
+        passages = passages_for(conn, articles, request.as_of, words, each=size[1])
     return {"articles": articles, "passages": passages}
 
 

@@ -11,7 +11,7 @@ from pydantic import AwareDatetime, Field, ValidationError
 import psycopg
 
 from check_claim import ClaimRequest, check_claim
-from llm import MAX_MODEL_CALLS, ModelUnavailable, TurnLimit, as_json, tool_spec
+from llm import MAX_MODEL_CALLS, ModelUnavailable, TurnLimit, as_json, search_size, tool_spec
 from news_search import (
     EVIDENCE_RULES, ArchiveSearch, ChangesQuery, reports_for_model, search_archive, story_for_article, what_changed,
 )
@@ -206,7 +206,8 @@ class Conversation:
                 topic, found = self.browse_topic(args, level)
             if not found:
                 topic = None
-                found = search_archive(self.reader.dsn, args, level, newest_first=args.browse)
+                found = search_archive(self.reader.dsn, args, level, newest_first=args.browse,
+                                       size=search_size("chat"))
             event["article_count"] = len(found["articles"])
         if topic:
             found["matched_topic"] = topic
@@ -223,12 +224,13 @@ class Conversation:
         dsn = self.reader.dsn
         topic, tags = self.reader.topics.exact(subject)
         if tags:
-            found = search_archive(dsn, args.model_copy(update={"terms": []}), level, tags=tags, newest_first=True)
+            found = search_archive(dsn, args.model_copy(update={"terms": []}), level, tags=tags, newest_first=True,
+                                   size=search_size("chat"))
         elif args.browse or set(_words(self.request.message).split()) & _COVERAGE_WORDS:
             # "Delhi air pollution" or "Nipah" is not one of the topics. Require every word the reader used.
             topic = subject[0].upper() + subject[1:]
             found = search_archive(dsn, args.model_copy(update={"terms": [subject[:80]]}), level,
-                                   every_word=True, newest_first=True)
+                                   every_word=True, newest_first=True, size=search_size("chat"))
         else:
             return None, None
         return (topic, found) if found["articles"] else (None, None)
