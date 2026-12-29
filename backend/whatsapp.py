@@ -15,7 +15,7 @@ from twilio.request_validator import RequestValidator
 from twilio.twiml.messaging_response import MessagingResponse
 
 from accounts import whatsapp_profile
-from check_claim import ClaimRequest, check_claim
+from check_claim import VERDICT_NAMES, ClaimRequest, check_claim
 from llm import ModelRun, ModelUnavailable, TurnLimit
 from news_agent import ChatRequest, chat_turn
 from reader_actions import ProfileQuery, ReaderActions
@@ -91,7 +91,8 @@ def claim_text(result):
     passages = {p["citation_id"]: p for p in result["passages"]}
     lines = [result["text"]]
     for finding in result["findings"]:
-        lines.append(f"{finding['verdict'].capitalize()} — {finding['text']}\n{finding['explanation']}")
+        lines.append(f"{VERDICT_NAMES[finding['verdict']]} — {finding['text']}\n{finding['explanation']}")
+        lines.extend(site["url"] for site in finding.get("websites", []))
         for citation in finding["citations"]:
             passage = passages[citation]
             date = passage["published_at"].astimezone(INDIA)
