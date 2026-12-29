@@ -629,7 +629,6 @@ function NewsApp({ profile, leave, signup }) {
               <h1 className="article-headline">{opened.headline}</h1>
               <small>Published {reportDate(opened.published_at)}</small>
               {screen.evidence && <aside className="cited-passage" aria-label="What the answer is based on">
-                <small>What the answer is based on</small>
                 {screen.evidence.map(passage => <div key={passage.citation_id}>
                   <blockquote>“{passage.passage}”</blockquote>
                   <Evidence passage={passage} />
