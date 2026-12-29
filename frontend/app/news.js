@@ -6,3 +6,11 @@ export const defaultPreferences = {
 export function currentLevel(level) {
   return { Plain: 'Simple', Technical: 'Professional' }[level] ?? level ?? defaultPreferences.level;
 }
+
+// Articles are stored as short paragraphs. Show three or four together, spread evenly, without changing what is stored.
+export function readingParagraphs(body) {
+  const stored = body.split('\n\n');
+  const blocks = Math.ceil(stored.length / 4);
+  return Array.from({ length: blocks }, (_, i) =>
+    stored.slice(Math.ceil(i * stored.length / blocks), Math.ceil((i + 1) * stored.length / blocks)).join(' '));
+}
