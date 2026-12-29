@@ -1,10 +1,14 @@
-"""Run against a disposable database holding the _v3 tables, the topic list and tests/sample_news.sql."""
+"""Run against a disposable database holding the _v3 tables, the topic list and tests/sample_news.sql.
+
+The evaluation tests also need openpyxl and python-dotenv."""
 
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -13,6 +17,8 @@ from fastapi.testclient import TestClient
 import psycopg
 
 from main import app
+import eval_routing
+import eval_search
 from accounts import SESSION_COOKIE
 from news_agent import _context_signer
 from llm import openai_reasoning, settings_for
@@ -47,6 +53,40 @@ class ModelSettingsTests(unittest.TestCase):
                 os.environ[f"KHABRI_{purpose.upper()}_MODEL"] = "new-model"
                 self.assertEqual(settings_for(purpose).model, "new-model")
                 self.assertEqual(settings_for(purpose).timeout, 25)
+
+
+class EvaluationTests(unittest.TestCase):
+    def test_routing_run_scores_consistency_and_resumes(self):
+        gateway = TestGateway()
+        self.addCleanup(gateway.close)
+
+        def correct(case):
+            _, expected, _, details = case
+            if expected == eval_routing.OUT:
+                return answer(expected)
+            return answer("Hello!") if expected == eval_routing.NO_TOOL else calls((expected, details))
+
+        # The first message goes wrong once, by asking for the wrong number of stories.
+        right = [correct(case) for case in eval_routing.CASES]
+        gateway.queue = [calls(("get_briefing", {"story_count": 3})), *right[1:], *right]
+        with TemporaryDirectory() as folder, patch.object(eval_routing, "RESULTS", Path(folder)), patch.dict(
+                os.environ, {"KHABRI_LLM_BASE_URL": gateway.url, "KHABRI_LLM_API_KEY": "test",
+                             "KHABRI_CHAT_MODEL": "gpt-6-luna"}, clear=True), patch("builtins.print"):
+            with self.assertRaises(SystemExit):
+                eval_routing.main()  # The endpoint stops answering before the third round.
+            gateway.queue = right
+            eval_routing.main()
+            [path] = Path(folder).iterdir()
+            rows, answered = eval_routing.summary(eval_routing.load_workbook(path)["Answers"])
+        self.assertEqual(answered, 120)
+        self.assertEqual(rows[0], ("All messages", 40, 119 / 120, 39 / 40))
+        self.assertIn('"subjects":["Air quality"', gateway.requests[0]["input"][1]["content"])
+
+    def test_search_places(self):
+        self.assertEqual(eval_search.place(["b", "c"], ["a", "c", "b"]), 2)
+        places = [1, 3, None] + [1] * (len(eval_search.CASES) - 3)
+        name, count, first, top, returned = eval_search.summary(places)[0]
+        self.assertEqual((count, round(first * count), round(top * count), round(returned * count)), (30, 28, 29, 29))
 
 
 @unittest.skipUnless(TEST_DB, "Set KHABRI_TEST_DATABASE_URL to a disposable mock database.")
