@@ -124,6 +124,9 @@ details[open] summary svg { transform: rotate(180deg); }
 details p { color: var(--muted); padding-top: 7px; }
 .follow-item { border-top: 1px solid var(--line); padding: 14px 0; }
 .follow-item p { color: var(--muted); padding: 5px 0 10px; }
+.older-updates { margin-top: 8px; }
+.older-updates svg { transition: transform .15s; }
+.older-updates[aria-expanded="true"] svg { transform: rotate(180deg); }
 .setup { padding: 15px 19px 16px; border-radius: 9px; background: #fbf8f2; border: 1px solid #eaded1; }
 .setup h1 { margin: 0 0 6px; }
 .setup .intro-copy { max-width: none; }

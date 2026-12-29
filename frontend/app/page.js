@@ -7,12 +7,19 @@ import {
 } from 'lucide-react';
 import { currentLevel, defaultPreferences, readingParagraphs } from './news';
 import { api, Session } from './session';
-import { CitedReply, Evidence, reportDate, sourceNumbers, ToolResult, ToolTrace } from './agent-results';
+import { CitedReply, Evidence, reportDate, reportDay, sourceNumbers, ToolResult, ToolTrace } from './agent-results';
 
 const primaryTopics = ['India', 'Delhi', 'Economy', 'Civic', 'Sport', 'Science'];
 const extraTopics = ['World', 'Politics', 'Technology', 'Health', 'Climate', 'Education', 'Culture', 'Business', 'Law', 'Transport'];
 const localKey = 'ask-khabri-preview-v1';
 const briefingPresets = [5, 10, 15];
+const updateCheckMs = 60_000;
+
+// A quiet check for new reports should not redraw the page when nothing has changed.
+function sameEdition(first, second) {
+  const content = (edition) => JSON.stringify({ ...edition, generated_at: null });
+  return Boolean(first) && content(first) === content(second);
+}
 
 function guestState(guest, customized, settings, following) {
   if (!guest) return null;
@@ -182,16 +189,36 @@ function Preferences({ current, onSave, onCancel, saving, error }) {
   );
 }
 
-function StoryRow({ article, onOpen, update = Boolean(article.ranking?.followed_update) }) {
+function StoryRow({ article, onOpen, update = Boolean(article.ranking?.followed_update), label }) {
   return (
     <button className="story-row" onClick={() => onOpen(article.slug, update)}>
       <span className="story-row-copy">
-        <span className="kicker">{update ? 'Update on a story you follow' : article.section}</span>
+        <span className="kicker">{label ?? (update ? 'New update on a story you follow' : article.section)}</span>
         <span className="row-title">{article.headline}</span>
         <span className="row-summary">{article.summary}</span>
       </span>
       <ArrowRight size={17} aria-hidden="true" />
     </button>
+  );
+}
+
+// The two newest reports come first. Older ones stay behind the arrow.
+function FollowedStory({ title, reports, newest, onOpen, onChanges }) {
+  const [older, setOlder] = useState(false);
+  const shown = older ? reports : reports.slice(0, 2);
+  const hidden = reports.length - 2;
+  return (
+    <section className="follow-item">
+      <h2>{title}</h2>
+      <button className="text-button" type="button" onClick={onChanges}>What changed?</button>
+      {shown.map((article) => <StoryRow key={article.slug} article={article} onOpen={onOpen}
+        update={false} label={(article.slug === newest ? 'New · ' : '') + reportDay(article.published_at)} />)}
+      {hidden > 0 && <button className="text-button older-updates" type="button" aria-expanded={older}
+        onClick={() => setOlder(!older)}>
+        {older ? 'Hide older updates' : `${hidden} older ${hidden === 1 ? 'update' : 'updates'}`}
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>}
+    </section>
   );
 }
 
@@ -208,6 +235,8 @@ function NewsApp({ profile, leave, signup }) {
   const [edition, setEdition] = useState(null);
   const [archiveError, setArchiveError] = useState('');
   const [refresh, setRefresh] = useState(0);
+  const quiet = useRef(false);
+  const [firstSeen, setFirstSeen] = useState({});
   const [restored, setRestored] = useState(!guest);
   const [guestCustomized, setGuestCustomized] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -262,7 +291,9 @@ function NewsApp({ profile, leave, signup }) {
   useEffect(() => {
     if (!restored) return;
     const controller = new AbortController();
-    setArchiveError('');
+    const background = quiet.current;
+    quiet.current = false;
+    if (!background) setArchiveError('');
     const { topics, subjects, level, lengthMode, minutes, storyCount } = preferences ?? defaultPreferences;
     const limit = lengthMode === 'stories' ? { story_count: Number(storyCount) } : { minutes: Number(minutes) };
     const guestSettings = guestCustomized ? { topics, subjects, level, ...limit } : {};
@@ -271,24 +302,37 @@ function NewsApp({ profile, leave, signup }) {
       body: guest ? { ...guestSettings, following: follows } : { personal: true },
       username: guest ? undefined : profile.username,
       signal: controller.signal,
-    }).then(setEdition).catch((error) => {
+    }).then((next) => {
+      setArchiveError('');
+      setEdition((old) => (sameEdition(old, next) ? old : next));
+    }).catch((error) => {
       if (error.status === 401) {
         leave(true).catch(() => setArchiveError('Your session expired. Reload to sign in again.'));
         return;
       }
-      if (error.name !== 'AbortError') {
+      if (error.name !== 'AbortError' && !background) {
         setArchiveError(error.status === 409 ? error.message : 'The archive is unavailable. Try again.');
       }
     });
     return () => controller.abort();
   }, [guest, guestCustomized, leave, profile.username, restored, preferences, follows, refresh]);
 
+  // Look for new reports while the app is open. This uses no AI model.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      quiet.current = true;
+      setRefresh((n) => n + 1);
+    }, updateCheckMs);
+    return () => window.clearInterval(timer);
+  }, []);
+
   useEffect(() => {
     if (screen.view !== 'changes') return;
     const controller = new AbortController();
     setChanges(null);
     api('changes', { method: 'POST', signal: controller.signal, username: guest ? undefined : profile.username,
-      body: { story_slug: screen.slug, guest: guestState(guest, guestCustomized, preferences, follows) },
+      body: { story_slug: screen.slug, since: screen.since, guest: guestState(guest, guestCustomized, preferences, follows) },
     }).then(setChanges).catch(error => {
       if (error.name !== 'AbortError') setChanges({ text: error.message });
     });
@@ -306,6 +350,15 @@ function NewsApp({ profile, leave, signup }) {
   }).filter((story) => story.reports.length); // A guest's browser can follow a story that has left the archive.
   const followedUpdates = followedStories.filter((story) => story.unread)
     .sort((first, second) => Date.parse(second.latest.published_at) - Date.parse(first.latest.published_at));
+  // Seeing the list counts as reading it. Keep the "New" label and the earlier reading date until the reader leaves.
+  const unreadOnScreen = screen.view === 'following' && !followBusy
+    ? followedUpdates.map((story) => story.latest.slug).join() : '';
+  useEffect(() => {
+    if (!unreadOnScreen) return;
+    setFirstSeen((old) => ({ ...old, ...Object.fromEntries(followedUpdates.map(({ slug, latest }) =>
+      [slug, { newest: latest.slug, since: old[slug]?.since ?? following[slug] ?? edition?.last_visit_at }])) }));
+    markSeen(followedUpdates.map((story) => story.latest));
+  }, [unreadOnScreen]);
   const orderedSuggestions = useMemo(() => {
     const stories = new Set();
     const prompts = new Set();
@@ -321,6 +374,7 @@ function NewsApp({ profile, leave, signup }) {
 
   const go = (view, extra = {}) => {
     setActionError('');
+    if (view === 'chat' || view === 'profile' || view === 'brief') setFirstSeen({});
     setScreen({ view, ...extra });
   };
   const openChat = () => go('chat');
@@ -345,6 +399,22 @@ function NewsApp({ profile, leave, signup }) {
       }
     }
   };
+
+  // Opening the briefing counts as reading the updates listed in it.
+  function openBrief() {
+    // Keep this list on screen, because moving the reading dates can reorder the next edition.
+    go('brief', { cards: brief });
+    markSeen(brief.filter((card) => card.ranking?.followed_update));
+  }
+
+  function markSeen(updates) {
+    if (!updates.length) return;
+    if (guest) {
+      setFollows({ ...following, ...Object.fromEntries(updates.map((report) => [report.story_slug, report.published_at])) });
+    } else {
+      changeFollow(updates.map((report) => ({ action: 'seen', story_slug: report.story_slug, article_slug: report.slug })));
+    }
+  }
 
   function toggleFollow(slug) {
     const exists = Object.hasOwn(following, slug);
@@ -372,7 +442,7 @@ function NewsApp({ profile, leave, signup }) {
     setFollowBusy(true);
     setActionError('');
     try {
-      await api('follows', { method: 'POST', body: change, username: profile.username });
+      for (const body of [change].flat()) await api('follows', { method: 'POST', body, username: profile.username });
       // Load the saved state before allowing another edit to this story.
       setEdition(await api('archive', { method: 'POST', body: { personal: true }, username: profile.username }));
     } catch (error) {
@@ -461,7 +531,7 @@ function NewsApp({ profile, leave, signup }) {
   } : null);
   const topicNames = [...(preferences?.topics ?? []), ...(preferences?.subjects ?? [])];
   const archiveAvailable = edition && !archiveError;
-  const storyLabel = `${brief.length} ${brief.length === 1 ? 'story' : 'stories'}`;
+  const countStories = (cards) => `${cards.length} ${cards.length === 1 ? 'story' : 'stories'}`;
   const budgetLabel = edition?.budget_minutes != null ? ` · ${edition.budget_minutes}-minute budget` : '';
 
   async function savePreferences(choices) {
@@ -525,7 +595,7 @@ function NewsApp({ profile, leave, signup }) {
                         <div className="kicker">TODAY</div>
                         <h1>{archiveAvailable ? 'Your daily brief is ready.' : archiveError ? 'Briefing unavailable.' : 'Preparing your briefing…'}</h1>
                         <p>{archiveAvailable
-                          ? `${storyLabel} · ${topicNames.length} ${topicNames.length === 1 ? 'topic' : 'topics'} · ${followedUpdates.length} new ${followedUpdates.length === 1 ? 'development' : 'developments'}`
+                          ? `${countStories(brief)} · ${topicNames.length} ${topicNames.length === 1 ? 'topic' : 'topics'} · ${followedUpdates.length} new ${followedUpdates.length === 1 ? 'development' : 'developments'}`
                           : archiveError}</p>
                         {archiveError && <button className="text-button retry-brief" onClick={() => setRefresh((value) => value + 1)}>Try again</button>}
                       </div>
@@ -534,7 +604,7 @@ function NewsApp({ profile, leave, signup }) {
                           title="Change preferences" onClick={() => go('preferences')}><SlidersHorizontal size={14} aria-hidden="true" /></button>
                         {archiveAvailable && <button className="compact-action brief-icon open-brief" type="button"
                           aria-label="Read today’s briefing" title="Read today’s briefing"
-                          onClick={() => go('brief')}><ArrowRight size={16} aria-hidden="true" /></button>}
+                          onClick={openBrief}><ArrowRight size={16} aria-hidden="true" /></button>}
                       </div>
                     </section>
                     {archiveAvailable && messages.length === 0 && followedUpdates.length > 0 &&
@@ -592,8 +662,8 @@ function NewsApp({ profile, leave, signup }) {
             {screen.view === 'brief' && <>
               <button className="text-button back" onClick={openChat}><ArrowLeft size={16} /> Khabri</button>
               <h1 className="briefing-title">Today’s briefing</h1>
-              <p className="intro-copy">{storyLabel}{budgetLabel}</p>
-              <div className="article-list">{brief.map((article) => <StoryRow key={article.slug} article={article} onOpen={openStory} />)}</div>
+              <p className="intro-copy">{countStories(screen.cards)}{budgetLabel}</p>
+              <div className="article-list">{screen.cards.map((article) => <StoryRow key={article.slug} article={article} onOpen={openStory} />)}</div>
               <p className="caught-up"><CircleCheck size={17} /> You’re caught up.</p>
             </>}
 
@@ -602,12 +672,10 @@ function NewsApp({ profile, leave, signup }) {
                 <ArrowLeft size={16} /> {screen.previous ? 'Profile' : 'Khabri'}
               </button>
               <h1>Stories you follow</h1>
-              {followedStories.length ? followedStories.map(({ slug, reports, latest }) =>
-                <section className="follow-item" key={slug}>
-                  <h2>{reports[0]?.story_title ?? slug}</h2>
-                  <button className="text-button" onClick={() => go('changes', { slug, previous: screen })}>What changed?</button>
-                  {(latest || reports[0]) && <StoryRow article={latest || reports[0]} onOpen={openStory} update={Boolean(latest)} />}
-                </section>
+              {followedStories.length ? followedStories.map(({ slug, reports, latest, unread }) =>
+                <FollowedStory key={slug} title={reports[0].story_title ?? slug} reports={reports} onOpen={openStory}
+                  newest={unread ? latest.slug : firstSeen[slug]?.newest}
+                  onChanges={() => go('changes', { slug, since: firstSeen[slug]?.since, previous: screen })} />
               ) : <p className="intro-copy">Follow a story from its article to see what changes here.</p>}
             </>}
 

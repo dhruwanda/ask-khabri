@@ -157,7 +157,8 @@ def guest_feed(dsn, settings: ArchiveRequest):
     tags = None if settings.topics is None else topic_list(dsn).tags_of(settings.topics, settings.subjects)
     return load_feed(
         dsn, GUEST_READER, mode="briefing", minutes=settings.minutes, story_count=settings.story_count,
-        previous_visit=settings.previous_visit, preferred_tags=tags, reading_level=READING_LEVELS.get(settings.level),
+        previous_visit=settings.previous_visit, preferred_tags=tags,
+        preferred_topics=settings.topics, reading_level=READING_LEVELS.get(settings.level),
         followed_stories=settings.following, include_catalogue=True,
     )
 

@@ -21,6 +21,8 @@ from reader_actions import (
 
 # Count reader messages and Khabri replies individually. Tool calls are internal.
 CHAT_HISTORY_MESSAGES = 5
+SMALL_TALK_REPLY = "I’m doing well, thank you."
+NEWS_PROMPT = "What news would you like to look at?"
 NOT_ESTABLISHED = "I can’t establish that from the reporting available to me."
 
 
@@ -56,7 +58,14 @@ The archive holds demonstration records of Indian news from October to December 
 Help readers explore news, understand reporting, check claims and manage briefings, follows and settings.
 Understand typos, mixed languages and Hindi written in Latin script. Distinguish news about a subject from a request
 to do unrelated work. Reporting on hiring is in scope, personal job coaching is outside it.
+First decide whether the message needs the archive at all. Only news questions and reader actions do.
 For a wholly unrelated task, return only OUT_OF_SCOPE immediately. Call no tools and give no advice.
+For a greeting, thanks or small talk such as "how are you", call no tools. Return SMALL_TALK followed by one
+short friendly sentence that answers it. State no news or facts there.
+PM can mean the prime minister or a product manager. Jobs, skills, interviews and careers mean a product manager,
+which is personal coaching unless they ask for news about hiring. "How is PM" or "PM kya bole" means India's
+prime minister unless another country is named: search for "Narendra Modi" with browse=true, not for "PM".
+If the meaning is still unclear, call no tools and ask which one they mean.
 For mixed requests, handle only the news or reader tasks.
 
 For news, search the archive even when the answer may be unknown. Never use general knowledge.
@@ -150,7 +159,7 @@ def _words(text):
 
 
 _COVERAGE_WORDS = {"latest", "recent", "news", "coverage", "update", "updates", "reports", "reporting", "stories"}
-_BROWSING = _COVERAGE_WORDS | {"any", "most", "report", "on", "about", "the", "what", "s", "are", "is", "there", "please", "in",
+_BROWSING = _COVERAGE_WORDS | {"any", "most", "report", "on", "about", "the", "what", "s", "are", "is", "how", "there", "please", "in",
              "do", "you", "have", "show", "me", "give", "tell"}
 _STORY_ACTIONS = _BROWSING | {"a", "an", "and", "of", "for", "to", "from", "i", "my", "it", "this", "that", "has",
                               "story", "follow", "following", "unfollow", "stop", "changed", "change", "since",
@@ -169,6 +178,21 @@ def _closest_story(message, choices):
     best = max(shared.values(), default=0)
     closest = [slug for slug, count in shared.items() if count == best]
     return closest[0] if best and len(closest) == 1 else None
+
+
+def _name_prime_minister(subject, terms):
+    """When the model reads "PM" as Narendra Modi, do not match reports that merely contain the letters PM."""
+    if any("modi" in term.casefold() for term in terms) and "modi" not in subject.casefold():
+        return re.sub(r"\b(?:pm|prime minister)\b", "Narendra Modi", subject, flags=re.IGNORECASE)
+    return subject
+
+
+def small_talk(content):
+    """Keep one short sentence. Anything longer or cited could be an unsupported claim about the news."""
+    said = " ".join(content.removeprefix("SMALL_TALK").strip(" :\n").split())
+    if not said or len(said) > 160 or "#" in said or re.search(r"\d", said):
+        said = SMALL_TALK_REPLY
+    return said if said.endswith("?") else f"{said} {NEWS_PROMPT}"
 
 
 class Conversation:
@@ -218,7 +242,7 @@ class Conversation:
 
     def browse_topic(self, args, level):
         """For "any news on cricket?", list the newest reports on that subject instead of ranking by words."""
-        subject = _coverage_subject(self.request.message)
+        subject = _name_prime_minister(_coverage_subject(self.request.message), args.terms)
         if not subject:
             return None, None
         dsn = self.reader.dsn
@@ -258,7 +282,12 @@ class Conversation:
             return self.reader.get_reader_profile(args)
         if name == "get_briefing":
             edition = self.reader.get_briefing(args)
-            return {"text": f"{len(edition['cards'])} stories in this briefing.", "cards": edition["cards"]}
+            result = {"text": f"{len(edition['cards'])} stories in this briefing.", "cards": edition["cards"]}
+            if self.reader.mark_briefing_read(edition["cards"]):
+                result["refresh"] = True
+                if self.reader.guest:
+                    result["following"] = self.reader.follows()
+            return result
         if name == "update_preferences":
             saved = self.reader.update_preferences(args)
             notes = [f"“{word}” could mean {' or '.join(names)}. Which one do you want?"
@@ -376,6 +405,8 @@ def chat_turn(reader, request, session_key, run):
                     # Keep the last news discussion available for “that story”.
                     return {"reply": "I can help with news, claim checks and your briefing. What story interests you?",
                             "results": [], "context": request.context if prior else None}
+                if content.startswith("SMALL_TALK") and not turn.results:
+                    return {"reply": small_talk(content), "results": [], "context": request.context if prior else None}
                 searches = [r for r in turn.results if r["tool"] == "search_archive" and "articles" in r]
                 if searches:
                     reply = archive_reply(content, searches)
@@ -466,6 +497,8 @@ def chat_turn(reader, request, session_key, run):
             choices = item["choices"]
         elif item.get("articles") or item.get("cards"):
             choices.update(story_choices(item.get("articles") or item["cards"]))
+        elif item.get("latest"):
+            choices.update(story_choices([item["latest"]]))
     if not choices and turn.opened:
         choices = {turn.opened["slug"]: turn.opened["title"]}
     summary = reply or " ".join(r.get("text", "") for r in visible)

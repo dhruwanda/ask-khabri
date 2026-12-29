@@ -10,7 +10,7 @@ export function reportDate(value) {
   }).format(new Date(value));
 }
 
-function reportDay(value) {
+export function reportDay(value) {
   return new Intl.DateTimeFormat('en-IN', {
     day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata',
   }).format(new Date(value));
@@ -85,7 +85,7 @@ export function ToolResult({ result, numbers = sourceNumbers([result]), onOpen, 
     {result.text && <p>{result.text}</p>}
     {result.since && <small>Since {reportDate(result.since)}</small>}
     {result.choices && <ol>{Object.entries(result.choices).map(([slug, title]) => <li key={slug}>{title}</li>)}</ol>}
-    {(result.cards ?? result.articles ?? []).map(article => <div className="result-story" key={article.slug}>
+    {(result.cards ?? (result.latest ? [result.latest] : result.articles) ?? []).map(article => <div className="result-story" key={article.slug}>
       <button className="text-button" onClick={() => onOpen(article.slug)}>{article.headline}</button>
       <small>{article.role} · {reportDate(article.published_at)}</small>
       {(result.cards || result.tool === 'what_changed' || result.show_summaries) && <p>{article.summary}</p>}
