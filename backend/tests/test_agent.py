@@ -1,6 +1,7 @@
 """Run against a disposable database holding the _v3 tables, the topic list and tests/sample_news.sql.
 
-The evaluation tests also need openpyxl and python-dotenv."""
+The evaluation tests also need openpyxl and python-dotenv. Load tests/sample_meanings.sql too to test search
+by meaning. Without it those tests are skipped, and the rest run on the search by words that the app falls back to."""
 
 from base64 import b64encode
 import gzip
@@ -901,6 +902,42 @@ class ReaderAgentTests(unittest.TestCase):
         before = search_archive(TEST_DB, ArchiveSearch(terms=["Old Bridge"], as_of="2026-12-09T23:59:59+05:30"))
         self.assertEqual({p["article_slug"] for p in before["passages"]}, {"bridge-arrest-report"})
         self.assertTrue(before["articles"][0]["newest_in_story"])
+
+    def search(self, words, **options):
+        found = search_archive(TEST_DB, ArchiveSearch(terms=[words]), **options)
+        return [a["slug"] for a in found["articles"]], [p["citation_id"] for p in found["passages"]]
+
+    def need_meanings(self):
+        with psycopg.connect(TEST_DB) as conn:
+            if conn.execute("SELECT to_regclass('ie_mock.article_meanings_v3')").fetchone()[0] is None:
+                self.skipTest("Load tests/sample_meanings.sql to test search by meaning.")
+
+    def test_search_finds_a_report_that_shares_no_word_with_the_question(self):
+        self.need_meanings()
+        articles, passages = self.search("Can I get my money back?", size=(7, 1))
+        self.assertIn("airline-cuts", articles)
+        self.assertIn("airline-cuts#2", passages)  # The refund paragraph, not the opening one.
+        with patch("news_search.question_meaning", return_value=None):
+            self.assertEqual(self.search("Can I get my money back?"), ([], []))
+
+    def test_search_by_words_takes_over_when_meaning_is_down(self):
+        with self.assertLogs("uvicorn.error.khabri.search", "WARNING") as logs:
+            articles, passages = self.search("Cloudbridge outage")
+        self.assertEqual(articles[0], "airline-restart")
+        self.assertTrue(passages)
+        self.assertNotIn("Cloudbridge", "".join(logs.output))
+
+    def test_meaning_respects_dates_and_leaves_exact_lists_alone(self):
+        self.need_meanings()
+        early = search_archive(TEST_DB, ArchiveSearch(terms=["Can I breathe safely?"], as_of="2026-12-06T00:00:00+05:30"))
+        self.assertEqual([a["slug"] for a in early["articles"]], ["air-dirty-day"])
+        with patch("news_search.question_meaning") as meaning:
+            self.search("Cloudbridge", newest_first=True)
+            self.search("Cloudbridge refund", every_word=True)
+            meaning.assert_not_called()
+            meaning.return_value = None
+            self.search("Cloudbridge parrots", newest_first=True)
+            meaning.assert_called_once()
 
     def test_a_verdict_is_never_firmer_than_the_status_of_its_evidence(self):
         cases = [

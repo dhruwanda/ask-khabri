@@ -1,5 +1,6 @@
 """Dated reporting from the private demo archive. All searches are read-only."""
 
+import logging
 from typing import Annotated
 from zoneinfo import ZoneInfo
 
@@ -10,6 +11,10 @@ from pydantic import AwareDatetime, Field, StringConstraints, model_validator
 from accounts import READING_LEVELS
 from news_feed.feed import card_questions
 from reader_actions import Arguments, Level, Slug
+
+logger = logging.getLogger("uvicorn.error.khabri.search")
+# How long a search waits for the question's meaning before it goes on with words alone.
+MEANING_WAIT_MS = 2500
 
 Term = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Terms = Annotated[list[Term], Field(max_length=8)]
@@ -46,10 +51,30 @@ Older reports are never edited after later developments. Within one story_slug, 
 addresses the point decides. newest_in_story marks the latest one. A newer report that does not address the
 point changes nothing."""
 
-# find_articles_v3 returns reports sharing any word with the search, most shared words first.
+# Without the question's meaning: find_articles_v3 returns reports sharing any word with the search, most shared words first.
 # Weak matches are dropped. Each story then also brings its latest reports, newest first,
 # because a claim in an older report may have been settled since. When browsing, background
 # pieces follow the updates they explain.
+_BY_WORDS = """
+        SELECT * FROM hits WHERE %(tags)s::text[] IS NULL
+          AND (NOT %(every_word)s OR words_matched = length(to_tsvector('english', %(words)s)))"""
+# With it: a report scores by its closest text (summary, saved question or paragraph), from 0 to 1, plus up
+# to 0.05 for the share of the words it contains. A report with none of the words must be close in meaning.
+# One added so recently that it has no stored meaning yet counts as 0.85, a typical fair match.
+# Every report kept here has 1 word matched, so that the score alone decides the order below.
+_BY_MEANING = """
+        SELECT article_slug, story_slug, published_at, 1::bigint AS words_matched, score FROM (
+            SELECT s.*, max(score) OVER () AS best FROM (
+                SELECT a.slug AS article_slug, a.story_slug, a.published_at, (coalesce(c.closeness, 0.85) + 0.05
+                       * coalesce(h.words_matched,0) / greatest(1,length(to_tsvector('english', %(words)s))))::real AS score
+                FROM ie_mock.articles_v3 a CROSS JOIN bounds LEFT JOIN hits h ON h.article_slug=a.slug
+                LEFT JOIN (SELECT m.article_slug, 1-min(m.meaning OPERATOR(extensions.<=>) %(meaning)s::extensions.vector) AS closeness
+                           FROM ie_mock.article_meanings_v3 m GROUP BY 1) c ON c.article_slug=a.slug
+                WHERE coalesce(a.revised_at,a.published_at) <= cutoff AND (%(story)s::text IS NULL OR a.story_slug=%(story)s)
+                  AND (h.article_slug IS NOT NULL OR c.closeness >= 0.84)
+            ) s
+        ) scored WHERE score >= best - CASE WHEN %(newest_first)s THEN 0.03 ELSE 0.05 END"""
+
 _ARTICLES = """
     WITH bounds AS (
         SELECT least(now(), coalesce(%(as_of)s::timestamptz, now())) AS cutoff
@@ -60,9 +85,7 @@ _ARTICLES = """
         FROM ie_mock.articles_v3 a, bounds WHERE coalesce(a.revised_at,a.published_at) <= cutoff
           AND EXISTS (SELECT 1 FROM ie_mock.article_tags_v3 t WHERE t.article_slug=a.slug AND t.tag=ANY(%(tags)s))
         ORDER BY a.story_slug, a.published_at DESC
-    ), found AS (
-        SELECT * FROM hits WHERE %(tags)s::text[] IS NULL
-          AND (NOT %(every_word)s OR words_matched = length(to_tsvector('english', %(words)s)))
+    ), found AS ({found}
         UNION ALL SELECT * FROM tagged
     ), relevant AS (
         SELECT * FROM found
@@ -96,34 +119,67 @@ _PASSAGE_FIELDS = """
 """
 
 
-def passages_for(conn, articles, cutoff, query="", *, each=3):
+def _words_are_enough(conn, params):
+    """For "any news on Bangladesh?", reports containing every word are the right list, newest first."""
+    return conn.execute("""
+        SELECT 1 FROM ie_mock.find_articles_v3(%(words)s, %(story)s, coalesce(%(as_of)s::timestamptz, now()), 1)
+        WHERE words_matched = length(to_tsvector('english', %(words)s))""", params).fetchone() is not None
+
+
+def question_meaning(conn, words):
+    """The question as 384 numbers, from Supabase's built-in model. None if it is slow or down: words still work."""
+    try:
+        with conn.transaction():
+            row = conn.execute("SELECT meaning::text FROM ie_mock.text_meanings_v3(ARRAY[%s::text], %s)",
+                               (words, MEANING_WAIT_MS)).fetchone()
+        return row and row["meaning"]
+    except psycopg.Error as exc:
+        # The message could hold the reader's words. Log only the type.
+        logger.warning("Search by meaning is unavailable (%s). Using words alone.", type(exc).__name__)
+        return None
+
+
+def passages_for(conn, articles, cutoff, query="", *, each=3, meaning=None):
     if not articles:
         return []
     # Rank by any shared word. With no words, the opening paragraphs come first.
+    rank, close = "ts_rank_cd(v.search_text,q)", ""
+    if meaning:
+        # The closest paragraphs in meaning, plus up to 0.05 for the share of the words each contains.
+        rank = """coalesce(1-(m.meaning OPERATOR(extensions.<=>) %(meaning)s::extensions.vector), 0.85) + 0.05 * (
+                SELECT count(*) FROM unnest(tsvector_to_array(to_tsvector('english',%(query)s))) word
+                WHERE word=ANY(tsvector_to_array(v.search_text))) / greatest(1,length(to_tsvector('english',%(query)s)))"""
+        close = """LEFT JOIN ie_mock.article_meanings_v3 m
+                ON m.article_slug=v.article_slug AND m.kind='passage' AND m.position=v.position"""
     return conn.execute(f"""
-        WITH question AS (SELECT replace(plainto_tsquery('english',%s)::text,' & ',' | ')::tsquery AS q)
-        SELECT {_PASSAGE_FIELDS} FROM unnest(%s::text[]) WITH ORDINALITY selected(slug, idx)
+        WITH question AS (SELECT replace(plainto_tsquery('english',%(query)s)::text,' & ',' | ')::tsquery AS q)
+        SELECT {_PASSAGE_FIELDS} FROM unnest(%(slugs)s::text[]) WITH ORDINALITY selected(slug, idx)
         CROSS JOIN LATERAL (
-            SELECT v.* FROM ie_mock.archive_passages_v3 v, question
-            WHERE v.article_slug=selected.slug AND coalesce(v.revised_at,v.published_at) <= least(%s,now())
-              AND v.source_public_at <= least(%s,now())
-            ORDER BY ts_rank_cd(v.search_text,q) DESC, v.position LIMIT %s
+            SELECT v.* FROM question CROSS JOIN ie_mock.archive_passages_v3 v {close}
+            WHERE v.article_slug=selected.slug AND coalesce(v.revised_at,v.published_at) <= least(%(cutoff)s,now())
+              AND v.source_public_at <= least(%(cutoff)s,now())
+            ORDER BY {rank} DESC, v.position LIMIT %(each)s
         ) p JOIN ie_mock.articles_v3 a ON a.slug=p.article_slug
         ORDER BY selected.idx,p.position
-    """, (query, [a["slug"] for a in articles], cutoff, cutoff, each)).fetchall()
+    """, dict(query=query, slugs=[a["slug"] for a in articles], cutoff=cutoff, each=each, meaning=meaning)).fetchall()
 
 
 def search_archive(dsn, request, default_level="standard", *, tags=None, every_word=False, newest_first=False, size=(7, 3)):
-    """Search by words, or list the latest report of each story carrying one of the tags.
+    """Search by meaning and words together, or list the latest report of each story carrying one of the tags.
 
-    With every_word, a report must contain all the words."""
+    With every_word, a report must contain all the words, so meaning plays no part. It plays none in a newest
+    first list either, unless no report contains all the words."""
     words = " ".join(dict.fromkeys(request.terms))
     params = dict(story=request.story_slug, as_of=request.as_of, words=words, tags=tags, every_word=every_word,
                   newest_first=newest_first, level=READING_LEVELS.get(request.level, default_level))
-    with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=10) as conn:
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        articles = conn.execute(_ARTICLES, params).fetchall()[:size[0]]
-        passages = passages_for(conn, articles, request.as_of, words, each=size[1])
+    with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=10, autocommit=True) as conn:
+        by_words = not words or tags or every_word or (newest_first and _words_are_enough(conn, params))
+        params["meaning"] = None if by_words else question_meaning(conn, words)
+        with conn.transaction():
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            ranking = _ARTICLES.format(found=_BY_MEANING if params["meaning"] else _BY_WORDS)
+            articles = conn.execute(ranking, params).fetchall()[:size[0]]
+            passages = passages_for(conn, articles, request.as_of, words, each=size[1], meaning=params["meaning"])
     return {"articles": articles, "passages": passages}
 
 

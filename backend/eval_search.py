@@ -2,7 +2,8 @@
 
 Local setup: py -m pip install -r backend/requirements.txt openpyxl python-dotenv tzdata
 Fill in the database settings in backend/.env.local, then run: py backend/eval_search.py
-It calls no model, so it costs nothing, and it only reads the database.
+It calls no chat model and costs nothing. Search by meaning uses Supabase's built-in model, and if that is
+unavailable a warning says that the run measured words alone. It only reads the database.
 
 Each question goes to the app's own search as typed. In chat a model picks the words first, so this measures
 the search alone. The date is fixed, so later reports do not change which one is right.
