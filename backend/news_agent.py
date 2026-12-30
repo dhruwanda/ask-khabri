@@ -399,7 +399,7 @@ class Conversation:
 
 
 def chat_messages(message, open_story, recent, followed_stories, topics=None):
-    """Use the same initial prompt in chat and in the routing evaluation."""
+    """Use the same initial prompt in chat and in the tool calling evaluation."""
     return [SystemMessage(_INSTRUCTIONS), HumanMessage(as_json({
         "current_request": message, "today": str(datetime.now(ZoneInfo("Asia/Kolkata")).date()),
         "open_story": open_story, "recent": recent, "followed_stories": list(followed_stories)[:50],

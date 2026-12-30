@@ -1,7 +1,7 @@
-"""Evaluate claim checks: the verdict, the report it rests on, and wrong answers given with confidence.
+"""Fact check evaluation: the verdict, the report it rests on, and wrong answers given with confidence.
 
 Local setup (Python 3.10 or later): python3 -m pip install -r backend/requirements.txt openpyxl python-dotenv tzdata
-Fill in the database, key and all three model settings in backend/.env.local, then run: python3 backend/eval_claims.py
+Fill in the database, key and all three model settings in backend/.env.local, then run: python3 backend/eval_fact_check.py
 On Windows, type py instead of python3. Or press Run in GitHub: Actions, "Run an evaluation".
 Six claims make about 15 paid model requests. The reasoning model is the costly one.
 
@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 from openpyxl.styles import Alignment
 
 from check_claim import ClaimRequest, check_claim
-from eval_routing import RESULTS, new_book, write_summary
+from eval_tool_calling import RESULTS, new_book, write_summary
 from llm import ModelRun, ModelUnavailable, TurnLimit, settings_for
 
 AS_OF = datetime.fromisoformat("2026-12-29T23:59:00+05:30")
@@ -105,7 +105,7 @@ def main():
     from main import database_url  # Imported here because it loads the whole app.
 
     results, tokens = check_all(database_url())
-    path = RESULTS / f"claims_{datetime.now():%Y-%m-%d_%H%M}.xlsx"
+    path = RESULTS / f"fact-check_{datetime.now():%Y-%m-%d_%H%M}.xlsx"
     for label, count in write_results(results, tokens, path):
         print(f"{label}: {count}")
     print(f"Saved {path}")
