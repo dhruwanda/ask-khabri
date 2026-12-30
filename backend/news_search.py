@@ -59,13 +59,13 @@ _BY_WORDS = """
         SELECT * FROM hits WHERE %(tags)s::text[] IS NULL
           AND (NOT %(every_word)s OR words_matched = length(to_tsvector('english', %(words)s)))"""
 # With it: a report scores by its closest text (summary, saved question or paragraph), from 0 to 1, plus up
-# to 0.05 for the share of the words it contains. A report with none of the words must be close in meaning.
+# to 0.08 for the share of the words it contains. A report with none of the words must be close in meaning.
 # One added so recently that it has no stored meaning yet counts as 0.85, a typical fair match.
 # Every report kept here has 1 word matched, so that the score alone decides the order below.
 _BY_MEANING = """
         SELECT article_slug, story_slug, published_at, 1::bigint AS words_matched, score FROM (
             SELECT s.*, max(score) OVER () AS best FROM (
-                SELECT a.slug AS article_slug, a.story_slug, a.published_at, (coalesce(c.closeness, 0.85) + 0.05
+                SELECT a.slug AS article_slug, a.story_slug, a.published_at, (coalesce(c.closeness, 0.85) + 0.08
                        * coalesce(h.words_matched,0) / greatest(1,length(to_tsvector('english', %(words)s))))::real AS score
                 FROM ie_mock.articles_v3 a CROSS JOIN bounds LEFT JOIN hits h ON h.article_slug=a.slug
                 LEFT JOIN (SELECT m.article_slug, 1-min(m.meaning OPERATOR(extensions.<=>) %(meaning)s::extensions.vector) AS closeness
