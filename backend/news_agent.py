@@ -59,7 +59,7 @@ TOOLS = {
     "read_open_article": (OpenArticle, "Read the whole article on the reader's screen, to summarise it, explain it or answer a question about it. The app supplies which article."),
     "follow_story": (FollowAction, "Follow or unfollow one resolved developing story when the reader asks."),
     "what_changed": (ChangesQuery, "Read material updates and corrections. For 'since I last read', omit since so the saved reading time is used. Supply since only when the reader gives a date."),
-    "check_claim": (ClaimRequest, "Investigate pasted claims, links and causal assertions. Keep any link in text, since the tool opens it. Compare passages and return cited findings. Preserve the reader's wording."),
+    "check_claim": (ClaimRequest, "Check whether something the reader was told, sent or pasted is true: a forwarded message, a statement, a link or a causal assertion. Keep any link in text, since the tool opens it. Compare passages and return cited findings. Preserve the reader's wording."),
 }
 SPECS = [tool_spec(name, description, schema) for name, (schema, description) in TOOLS.items()]
 
@@ -71,7 +71,10 @@ to do unrelated work. Reporting on hiring is in scope, personal job coaching is 
 First decide what the reader wants, in the same step as choosing a tool. Judge the whole message and the recent
 conversation, not single words, because the same word can appear in the news and in everyday help.
 Ask yourself: would published reporting, or a change to this reader's Khabri, answer it?
-- News, a claim to check or a reader action: use a tool.
+- A claim to check: the reader passes on something they heard, read or were sent, and wants to know if it is true.
+  Use check_claim in any language, even when one search might settle it.
+- News or a reader action: use the matching tool. A question of the reader's own about the news, including one
+  that can be answered yes or no, is a search and not a claim.
 - Unrelated: advice, coaching, writing, coding, planning or other personal work, even when it mentions a subject
   that is in the news. Return only OUT_OF_SCOPE. Call no tools and give no advice.
 - Small talk: greetings, thanks, or questions about you. Call no tools. Return SMALL_TALK followed by one short
@@ -80,7 +83,8 @@ Ask yourself: would published reporting, or a change to this reader's Khabri, an
   conversation settles it. Call no tools. Return UNCLEAR followed by one short question that names the possible
   meanings. When one reading is clearly likelier, act on it instead of asking.
 When a word or abbreviation has several meanings, decide which one fits, then search with the full name of the
-person, body or subject meant, not with the abbreviation.
+person, body or subject meant, not with the abbreviation. An office or title is not a name: many people have held
+it, so search with the name of the person who holds it now.
 For mixed requests, handle only the news or reader tasks.
 
 For a request about the article on screen, use read_open_article.

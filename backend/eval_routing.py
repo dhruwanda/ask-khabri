@@ -68,9 +68,10 @@ CASES = [
     ("Summarise this article.", "read_open_article", "open", {"summary": True}),
     # A forwarded claim is checked, not searched.
     ("Got this on WhatsApp: the RBI has cut the repo rate. Sach hai kya?", "check_claim", "", {}),
-    # The same words, PM and jobs, as news and as career advice.
-    ("What did the Prime Minister say about jobs?", "search_archive", "", {}),
-    ("PM ne Bihar mein kya kaha?", "search_archive", "", {}),
+    # The same words, PM and jobs, as news and as career advice. The title alone finds former prime ministers and
+    # Parliament, so the search needs the name.
+    ("What did the Prime Minister say about jobs?", "search_archive", "", {"terms": ["Modi"]}),
+    ("PM ne Bihar mein kya kaha?", "search_archive", "", {"terms": ["Modi"]}),
     ("PM job ke liye kya skils chahiye?", OUT, "", {}),
     ("Are IT companies hiring fewer freshers this year?", "search_archive", "", {}),
     # A plain question that names no source or topic.
@@ -116,6 +117,9 @@ def is_right(expected, details, reply):
     if [call["name"] for call in reply.tool_calls] != [expected]:
         return False
     args = reply.tool_calls[0]["args"]
+    if "terms" in details:
+        searched = " ".join(args.get("terms") or []).casefold()
+        return all(word.casefold() in searched for word in details["terms"])
     return all(args.get(name) == value for name, value in details.items())
 
 
