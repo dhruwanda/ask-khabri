@@ -22,7 +22,7 @@ from news_agent import ChatRequest, GuestState, chat_turn
 from news_feed.feed import load_feed, mark_story_seen
 from news_search import ChangesQuery, read_article, read_passage, what_changed
 from reader_actions import (
-    BriefingOptions, FollowAction, Level, Preferences, ReaderActions, Slug, Subjects, Topics, topic_list,
+    BriefingOptions, FollowAction, HabitReport, Level, Preferences, ReaderActions, Slug, Subjects, Topics, topic_list,
 )
 from whatsapp import IncomingMessage, receive_whatsapp, verified_message
 
@@ -149,6 +149,12 @@ def update_follow(change: FollowRequest, request: Request):
         reader.follow_story(FollowAction(action=change.action, story_slug=change.story_slug))
     except ValueError:
         raise HTTPException(404, "That story is unavailable.") from None
+
+
+@app.post("/api/habits", status_code=204)
+def update_habits(report: HabitReport, request: Request):
+    dsn = database_url()
+    ReaderActions(dsn, signed_in(request, dsn)).record_habits(report)
 
 
 def guest_feed(dsn, settings: ArchiveRequest):

@@ -98,6 +98,13 @@ class ProfileQuery(Arguments):
     section: Literal["overview", "preferences", "following", "reading_progress"] = "overview"
 
 
+class HabitReport(Arguments):
+    """What a briefing listed and what the reader opened from it. The browser sends each article once a day."""
+    shown: list[Slug] = Field(default_factory=list, max_length=50)
+    opened: list[Slug] = Field(default_factory=list, max_length=50)
+    enabled: bool | None = Field(default=None, strict=True)
+
+
 class BriefingOptions(Arguments):
     minutes: Minutes | None = None
     story_count: StoryCount | None = None
@@ -149,6 +156,24 @@ class PreferenceChanges(Arguments):
 class FollowAction(Arguments):
     story_slug: Slug
     action: Literal["follow", "unfollow"] = "follow"
+
+
+ALL_ARTICLES = "*"          # This row counts every article, for the reader's usual rate.
+HABIT_AFTER_OPENED = 10     # Learn nothing from fewer opened articles.
+HABIT_MIN_SHOWN = 5
+HABIT_TIMES_USUAL = 1.5
+# Halve the counts for each new month, so an old habit fades without keeping any reading history.
+_FADE = "power(0.5, 12*extract(year FROM age({now},{then})) + extract(month FROM age({now},{then})))".format(
+    now="date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')::date", then="h.counted_month")
+
+
+def habit_tags(counts):
+    """Tags the reader opens clearly more often than their usual rate for articles they are shown."""
+    shown, opened = counts.get(ALL_ARTICLES, (0, 0))
+    if opened < HABIT_AFTER_OPENED:
+        return frozenset()
+    return frozenset(tag for tag, (seen, read) in counts.items() if tag != ALL_ARTICLES
+                     and seen >= HABIT_MIN_SHOWN and read / seen >= HABIT_TIMES_USUAL * opened / shown)
 
 
 def settings_from(profile):
@@ -234,6 +259,13 @@ class ReaderActions:
             for story in stories:
                 story["last_seen_at"] = checkpoints[story["slug"]]
             profile["followed_stories"] = stories
+            if section == "overview" and not self.guest:
+                profile["reading_habits"] = habits = self.reading_habits()
+                if not habits["enabled"]:
+                    lines.append("Learning from your reading habits is switched off.")
+                elif habits["names"]:
+                    lines.append("You often open briefing articles on " + ", ".join(habits["names"]) +
+                                 ". That only breaks near ties, and you can switch it off in Profile.")
             if section == "reading_progress" and stories:
                 for story in stories:
                     seen = story["last_seen_at"]
@@ -249,6 +281,42 @@ class ReaderActions:
 
         # The frontend treats top-level preferences and following as writes to browser state.
         return {"profile": profile, "text": " ".join(lines)}
+
+    def reading_habits(self):
+        """Counts per tag only. Which articles were opened is never stored."""
+        with psycopg.connect(self.dsn, connect_timeout=10) as conn:
+            rows = conn.execute(f"""SELECT h.tag, h.shown*{_FADE}, h.opened*{_FADE}, h.enabled
+                FROM ie_mock.reader_habits_v3 h WHERE h.reader_id=%s""", (self.reader_id,)).fetchall()
+        enabled = all(row[3] for row in rows if row[0] == ALL_ARTICLES)
+        tags = habit_tags({tag: (shown, opened) for tag, shown, opened, _ in rows}) if enabled else frozenset()
+        return {"enabled": enabled, "tags": sorted(tags),
+                "names": sorted(self.topics.tags[tag]["name"] for tag in tags if tag in self.topics.tags)}
+
+    def record_habits(self, report):
+        with psycopg.connect(self.dsn, connect_timeout=10) as conn:
+            if report.enabled is not None:
+                conn.execute("""INSERT INTO ie_mock.reader_habits_v3 (reader_id, tag, enabled) VALUES (%s,%s,%s)
+                    ON CONFLICT (reader_id, tag) DO UPDATE SET enabled=excluded.enabled""",
+                             (self.reader_id, ALL_ARTICLES, report.enabled))
+            if not (report.shown or report.opened):
+                return
+            conn.execute(f"""
+                WITH seen AS (
+                    SELECT slug, (slug = ANY(%(shown)s))::int AS shown, (slug = ANY(%(opened)s))::int AS opened
+                    FROM ie_mock.articles_v3 WHERE slug = ANY(%(shown)s || %(opened)s) AND published_at <= now()
+                ), counts AS (
+                    SELECT t.tag, sum(shown) AS shown, sum(opened) AS opened
+                    FROM seen JOIN ie_mock.article_tags_v3 t ON t.article_slug=seen.slug GROUP BY t.tag
+                    UNION ALL SELECT %(all)s, sum(shown), sum(opened) FROM seen HAVING count(*) > 0
+                )
+                INSERT INTO ie_mock.reader_habits_v3 AS h (reader_id, tag, shown, opened)
+                SELECT %(reader)s, tag, shown, opened FROM counts
+                WHERE NOT EXISTS (SELECT 1 FROM ie_mock.reader_habits_v3
+                                  WHERE reader_id=%(reader)s AND tag=%(all)s AND NOT enabled)
+                ORDER BY tag
+                ON CONFLICT (reader_id, tag) DO UPDATE SET shown=h.shown*{_FADE}+excluded.shown,
+                    opened=h.opened*{_FADE}+excluded.opened, counted_month=excluded.counted_month
+            """, {"shown": report.shown, "opened": report.opened, "all": ALL_ARTICLES, "reader": self.reader_id})
 
     def get_briefing(self, options, *, catalogue=False):
         count = options.story_count if options.minutes is None else None
@@ -268,11 +336,16 @@ class ReaderActions:
             level = level or self.local_settings.level
             if count is None and minutes is None:
                 minutes = self.local_settings.minutes
-        return feed.load_feed(
+        habits = None if self.guest else self.reading_habits()
+        edition = feed.load_feed(
             self.dsn, self.reader_id, mode="briefing", minutes=minutes, story_count=count,
             preferred_tags=tags, preferred_topics=topics, reading_level=READING_LEVELS.get(level),
             followed_stories=self.local_follows, include_catalogue=catalogue,
+            habit_tags=frozenset(habits["tags"]) if habits else frozenset(),
         )
+        if habits and catalogue:
+            edition["habits"] = {"enabled": habits["enabled"], "names": habits["names"]}
+        return edition
 
     def update_preferences(self, change):
         """Save settings. Words that match no single topic or subject are reported, never guessed."""

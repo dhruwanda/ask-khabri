@@ -10,17 +10,21 @@ from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from pydantic import AwareDatetime, Field, ValidationError
 import psycopg
 
+from accounts import READING_LEVELS
 from check_claim import ClaimRequest, check_claim
 from llm import ModelUnavailable, TurnLimit, as_json, model_call_limit, search_size, tool_spec
 from news_search import (
     EVIDENCE_RULES, ArchiveSearch, ChangesQuery, reports_for_model, search_archive, story_for_article, what_changed,
+    whole_article,
 )
 from reader_actions import (
-    Arguments, BriefingOptions, FollowAction, PreferenceChanges, Preferences, ProfileQuery, Slug,
+    Arguments, BriefingOptions, FollowAction, Level, PreferenceChanges, Preferences, ProfileQuery, Slug,
 )
 
 # Count reader messages and Khabri replies individually. Tool calls are internal.
 CHAT_HISTORY_MESSAGES = 5
+UNCLEAR_REPLY = "Could you tell me a little more about what you’re looking for?"
+NO_ARTICLE = "You don’t have an article open. Open one, or tell me which story you mean."
 SMALL_TALK_REPLY = "I’m doing well, thank you."
 NEWS_PROMPT = "What news would you like to look at?"
 NOT_ESTABLISHED = "I can’t establish that from the reporting available to me."
@@ -42,11 +46,17 @@ class ChatSearch(ArchiveSearch):
     browse: bool = Field(False, description="Show coverage and ask which report to explore. For broad requests only.")
 
 
+class OpenArticle(Arguments):
+    summary: bool = Field(description="True to summarise or simplify the article, false to answer a question about it.")
+    level: Level | None = Field(None, description="Only when the reader asks for simpler or more technical language.")
+
+
 TOOLS = {
     "get_reader_profile": (ProfileQuery, "Read the current reader's profile. Use preferences for current topics, briefing length, language and time; following for followed stories; reading_progress for their saved checkpoints; overview for 'what do you know about me?'."),
     "get_briefing": (BriefingOptions, "Get a ranked edition. Any requested count, minutes, interests or language apply to this edition only."),
     "update_preferences": (PreferenceChanges, "Save explicit standing instructions, including topics and subjects to add or remove. Include only the fields the reader asked to change."),
     "search_archive": (ChatSearch, "One search. Give the distinctive words, names and places. Reports matching more of them come first. Review results before refining. Use browse for coverage options and level for a prepared rewrite."),
+    "read_open_article": (OpenArticle, "Read the whole article on the reader's screen, to summarise it, explain it or answer a question about it. The app supplies which article."),
     "follow_story": (FollowAction, "Follow or unfollow one resolved developing story when the reader asks."),
     "what_changed": (ChangesQuery, "Read material updates and corrections. For 'since I last read', omit since so the saved reading time is used. Supply since only when the reader gives a date."),
     "check_claim": (ClaimRequest, "Investigate pasted claims and causal assertions, compare passages and return cited findings. Preserve the reader's wording."),
@@ -58,15 +68,26 @@ The archive holds demonstration records of Indian news from October to December 
 Help readers explore news, understand reporting, check claims and manage briefings, follows and settings.
 Understand typos, mixed languages and Hindi written in Latin script. Distinguish news about a subject from a request
 to do unrelated work. Reporting on hiring is in scope, personal job coaching is outside it.
-First decide whether the message needs the archive at all. Only news questions and reader actions do.
-For a wholly unrelated task, return only OUT_OF_SCOPE immediately. Call no tools and give no advice.
-For a greeting, thanks or small talk such as "how are you", call no tools. Return SMALL_TALK followed by one
-short friendly sentence that answers it. State no news or facts there.
-PM can mean the prime minister or a product manager. Jobs, skills, interviews and careers mean a product manager,
-which is personal coaching unless they ask for news about hiring. "How is PM" or "PM kya bole" means India's
-prime minister unless another country is named: search for "Narendra Modi" with browse=true, not for "PM".
-If the meaning is still unclear, call no tools and ask which one they mean.
+First decide what the reader wants, in the same step as choosing a tool. Judge the whole message and the recent
+conversation, not single words, because the same word can appear in the news and in everyday help.
+Ask yourself: would published reporting, or a change to this reader's Khabri, answer it?
+- News, a claim to check or a reader action: use a tool.
+- Unrelated: advice, coaching, writing, coding, planning or other personal work, even when it mentions a subject
+  that is in the news. Return only OUT_OF_SCOPE. Call no tools and give no advice.
+- Small talk: greetings, thanks, or questions about you. Call no tools. Return SMALL_TALK followed by one short
+  friendly sentence that answers it. State no news or facts there.
+- Unclear: two readings would lead to different actions and nothing in the message, the open article or the recent
+  conversation settles it. Call no tools. Return UNCLEAR followed by one short question that names the possible
+  meanings. When one reading is clearly likelier, act on it instead of asking.
+When a word or abbreviation has several meanings, decide which one fits, then search with the full name of the
+person, body or subject meant, not with the abbreviation.
 For mixed requests, handle only the news or reader tasks.
+
+For a request about the article on screen, use read_open_article.
+open_story.article_headline is the article on screen. recent.article is the last one discussed, for a reply that
+continues that conversation. Never search for the open article. If its passages do not answer the question, search.
+Write a summary in three to five plain sentences, citing the passages, and keep who said what. End it with one of
+the article's saved questions that the summary has not already answered, copied exactly.
 
 For news, search the archive even when the answer may be unknown. Never use general knowledge.
 Search for the distinctive subject first. Keep names intact. Never search whole questions or plan
@@ -180,11 +201,21 @@ def _closest_story(message, choices):
     return closest[0] if best and len(closest) == 1 else None
 
 
-def _name_prime_minister(subject, terms):
-    """When the model reads "PM" as Narendra Modi, do not match reports that merely contain the letters PM."""
-    if any("modi" in term.casefold() for term in terms) and "modi" not in subject.casefold():
-        return re.sub(r"\b(?:pm|prime minister)\b", "Narendra Modi", subject, flags=re.IGNORECASE)
-    return subject
+def clarifying_question(content):
+    said = " ".join(content.removeprefix("UNCLEAR").strip(" :\n").split())
+    return said if said.endswith("?") and len(said) <= 300 and "#" not in said else UNCLEAR_REPLY
+
+
+def article_reply(content, result, summary):
+    """Use the model's words only when they cite this article. A summary otherwise falls back to the stored one."""
+    cited = set(re.findall(r"[a-z0-9-]+#\d+", content))
+    grounded = cited and cited <= {p["citation_id"] for p in result["passages"]}
+    if not summary:
+        return content if grounded else NOT_ESTABLISHED
+    reply = content if grounded else result["articles"][0]["summary"]
+    if result["questions"] and not reply.rstrip().endswith("?"):
+        reply = f"{reply} {result['questions'][0]}"
+    return reply
 
 
 def small_talk(content):
@@ -201,6 +232,9 @@ class Conversation:
         self.request = request
         self.prior = prior
         self.opened = story_for_article(reader.dsn, request.open_article) if request.open_article else None
+        # After the reply the app shows the chat, so a "yes" still refers to the article just discussed.
+        self.article = request.open_article if self.opened else prior.get("article")
+        self.summarising = False
         self.candidates = {}
         self.followed = reader.follows()
         self.results = []
@@ -242,11 +276,18 @@ class Conversation:
 
     def browse_topic(self, args, level):
         """For "any news on cricket?", list the newest reports on that subject instead of ranking by words."""
-        subject = _name_prime_minister(_coverage_subject(self.request.message), args.terms)
+        subject = _coverage_subject(self.request.message)
         if not subject:
             return None, None
         dsn = self.reader.dsn
         topic, tags = self.reader.topics.exact(subject)
+        if not tags and args.browse and len(args.terms) == 1 and not (
+                set(_words(subject).split()) & set(_words(args.terms[0]).split())):
+            # The model replaced the reader's word with its meaning, such as "mehengai" with Inflation.
+            meant = self.reader.topics.match(args.terms)
+            names = meant["topics"] + meant["subjects"]
+            if len(names) == 1:
+                topic, tags = self.reader.topics.exact(names[0])
         if tags:
             found = search_archive(dsn, args.model_copy(update={"terms": []}), level, tags=tags, newest_first=True,
                                    size=search_size("chat"))
@@ -280,6 +321,14 @@ class Conversation:
     def execute(self, name, args, run):
         if name == "get_reader_profile":
             return self.reader.get_reader_profile(args)
+        if name == "read_open_article":
+            slug = self.article
+            found = slug and whole_article(self.reader.dsn, slug,
+                                           READING_LEVELS.get(args.level, self.reader.profile["reading_level"]))
+            if not found:
+                return {"status": "no_article", "text": NO_ARTICLE}
+            self.summarising = args.summary
+            return {**found, "browse": False, "show_summaries": False}
         if name == "get_briefing":
             edition = self.reader.get_briefing(args)
             result = {"text": f"{len(edition['cards'])} stories in this briefing.", "cards": edition["cards"]}
@@ -332,6 +381,9 @@ class Conversation:
             # Keep full records for the UI. Avoid repeating each article's metadata per passage.
             return {"articles": reports_for_model(result["articles"], result["passages"], summaries=result["show_summaries"]),
                     "can_search_again": len(self.searches) < 2}
+        if name == "read_open_article" and result.get("articles"):
+            return {"article": reports_for_model(result["articles"], result["passages"])[0],
+                    "saved_questions": result["questions"]}
         if name == "what_changed" and result.get("articles"):
             return {"text": result["text"], "since": result["since"],
                     "articles": reports_for_model(result["articles"], result["passages"], summaries=True)}
@@ -407,9 +459,14 @@ def chat_turn(reader, request, session_key, run):
                             "results": [], "context": request.context if prior else None}
                 if content.startswith("SMALL_TALK") and not turn.results:
                     return {"reply": small_talk(content), "results": [], "context": request.context if prior else None}
+                if content.startswith("UNCLEAR"):
+                    content = clarifying_question(content)
                 searches = [r for r in turn.results if r["tool"] == "search_archive" and "articles" in r]
-                if searches:
-                    reply = archive_reply(content, searches)
+                read = [r for r in turn.results if r["tool"] == "read_open_article" and "articles" in r]
+                if read and not searches:
+                    reply = article_reply(content, read[-1], turn.summarising)
+                elif searches:
+                    reply = archive_reply(content, searches + read)
                 elif content == "NOT_ESTABLISHED":
                     reply = NOT_ESTABLISHED
                 elif content.endswith("?") and not re.search(r"[a-z0-9-]+#\d+", content):
@@ -456,6 +513,9 @@ def chat_turn(reader, request, session_key, run):
         if not turn.results:
             raise
         reply = ("The database could not finish this turn." if isinstance(exc, psycopg.Error) else str(exc))
+    read = [r for r in turn.results if r["tool"] == "read_open_article" and "articles" in r]
+    if not reply and read and turn.summarising and not turn.searches:
+        reply = article_reply("", read[-1], True)
     visible = [r for r in turn.results if r.get("status") != "lookup"]
     if any(r.get("preferences") for r in visible):
         # The second try found the right topic, so the first miss no longer matters.
@@ -471,7 +531,7 @@ def chat_turn(reader, request, session_key, run):
             reply = archive_reply("", visible)
     if reply == NOT_ESTABLISHED:
         # Keep any reader actions, but don't show unrelated headlines or remember them as choices.
-        visible = [r for r in visible if r["tool"] != "search_archive"]
+        visible = [r for r in visible if r["tool"] not in ("search_archive", "read_open_article")]
     if any(r.get("matched_topic") and r["show_summaries"] for r in visible):
         # A second search on a stray keyword must not add other stories to a topic fallback.
         visible = [r for r in visible if r["tool"] != "search_archive" or r.get("matched_topic")]
@@ -513,6 +573,8 @@ def chat_turn(reader, request, session_key, run):
     ]
     context = {"choices": dict(list((choices or prior.get("choices", {})).items())[:12]),
                "asked_to_choose": any(r.get("status") == "choose" for r in visible),
+               # Once the conversation moves on to a search, "this article" no longer means the earlier one.
+               "article": turn.article if read or request.open_article or not turn.searches else None,
                "messages": history[-CHAT_HISTORY_MESSAGES:]}
     return {"reply": reply, "results": visible, "context": _context_signer(session_key).dumps(context)}
 
