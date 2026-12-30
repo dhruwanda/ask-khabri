@@ -1,15 +1,16 @@
-# Runs one paid evaluation on GitHub's computers. It starts only when someone with write access presses
-# "Run workflow", because each run spends OpenAI credit. The repository is public, so the log and results are too.
+# Runs an evaluation on GitHub's computers. It starts only when someone with write access presses
+# "Run workflow", because most runs spend OpenAI credit. The repository is public, so the log and results are too.
 name: Run an evaluation
 
 on:
   workflow_dispatch:
     inputs:
       evaluation:
-        description: Which evaluation?
+        description: Which evaluation? (Tool calling also runs Search)
         type: choice
         options:
           - Tool calling
+          - Search
           - Fact check
 
 permissions:
@@ -45,23 +46,45 @@ jobs:
         run: |
           set -euo pipefail
           needs() { [ -n "${!1}" ] || { echo "::error::Add the repository secret $1 first."; exit 1; }; }
-          needs OPENAI_API_KEY
-          # A pasted key can bring a space or a line break with it.
-          KHABRI_LLM_API_KEY=$(printf %s "$OPENAI_API_KEY" | tr -d '[:space:]')
-          export KHABRI_LLM_API_KEY
+          use_model() {
+            needs OPENAI_API_KEY
+            # A pasted key can bring a space or a line break with it.
+            KHABRI_LLM_API_KEY=$(printf %s "$OPENAI_API_KEY" | tr -d '[:space:]')
+            export KHABRI_LLM_API_KEY
+          }
+          use_database() {
+            needs SUPABASE_POOLER_URI
+            needs SUPABASE_DB_PASSWORD
+            # The password also appears in the connection address in an encoded form. Hide that too.
+            python -c 'import os, urllib.parse as u; print("::add-mask::" + u.quote(os.environ["SUPABASE_DB_PASSWORD"], safe=""))'
+          }
+          evaluate() { python -u "backend/$1.py" 2>&1 | tee "backend/eval_results/$1.txt"; }
+          search() {
+            env -u OPENAI_API_KEY -u KHABRI_LLM_API_KEY python -u backend/eval_search.py 2>&1 | tee backend/eval_results/eval_search.txt
+            if grep '^SEARCH SCORE DROPPED' backend/eval_results/eval_search.txt > /tmp/dropped; then
+              echo "::warning::$(cat /tmp/dropped)"
+            fi
+          }
+          mkdir -p backend/eval_results
           case "$EVALUATION" in
             "Fact check")
-              needs SUPABASE_POOLER_URI
-              needs SUPABASE_DB_PASSWORD
-              # The password also appears in the connection address in an encoded form. Hide that too.
-              python -c 'import os, urllib.parse as u; print("::add-mask::" + u.quote(os.environ["SUPABASE_DB_PASSWORD"], safe=""))'
-              script=eval_fact_check ;;
+              use_model
+              use_database
+              evaluate eval_fact_check ;;
+            "Search")
+              use_database
+              search ;;
             "Tool calling")
-              unset SUPABASE_POOLER_URI SUPABASE_DB_PASSWORD
-              script=eval_tool_calling ;;
+              use_model
+              (unset SUPABASE_POOLER_URI SUPABASE_DB_PASSWORD; evaluate eval_tool_calling)
+              # Better tool calling must not cost search quality, so search is scored in the same run.
+              if [ -n "$SUPABASE_POOLER_URI" ] && [ -n "$SUPABASE_DB_PASSWORD" ]; then
+                use_database
+                search
+              else
+                echo "::warning::Search was skipped, because the two database secrets are missing."
+              fi ;;
           esac
-          mkdir -p backend/eval_results
-          python -u "backend/$script.py" 2>&1 | tee "backend/eval_results/$script.txt"
 
       - name: Show the scores
         if: always()
