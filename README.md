@@ -81,7 +81,7 @@ flowchart TB
     WA[WhatsApp private trial] -. Twilio webhook .-> API
     API --> Direct[Direct application operations]
     API --> Agent[LangChain tool-calling loop]
-    Agent <--> Models[Groq / configurable model endpoint]
+    Agent <--> Models[OpenAI / configurable model endpoint]
     Agent --> Core[Shared Python news functions]
     Direct --> Core
     Core --> Rank[Ranking and briefing]
@@ -93,7 +93,7 @@ flowchart TB
     Evidence <--> Models
 ```
 
-The web interface uses **Next.js on Vercel**, with a **FastAPI/Python** backend, **LangChain** for agent orchestration and **PostgreSQL on Supabase** for the archive and reader state. Groq currently serves GPT-OSS 20B for chat and keyword extraction, and GPT-OSS 120B for evidence reasoning. Models and the provider endpoint are configurable.
+The web interface uses **Next.js on Vercel**, with a **FastAPI/Python** backend, **LangChain** for agent orchestration and **PostgreSQL on Supabase** for the archive and reader state. OpenAI's gpt-6-luna handles chat and keyword extraction, and gpt-6.2-sol checks claims against the evidence. Models and the provider endpoint are configurable.
 
 A normal briefing requires **zero LLM calls**: prepared summaries and answers are reused, while ranking and profile updates run in code. Models are invoked where interpretation adds value. The agent limits each request to four model calls (six when web search is available) and eight tool calls, including nested verification, and uses short-lived caching. Tool traces expose calls, model usage and latency.
 
@@ -101,7 +101,7 @@ Code: [agent](backend/news_agent.py) · [ranking](backend/news_feed/ranking.py) 
 
 ## Demo newsroom archive
 
-The prototype uses **450 demo records across 394 stories**, covering real events from October to December 2026. They were written for this project in fresh words and are labelled as demo records. They are not Indian Express reporting. The PostgreSQL archive stores story and article data, topic associations, searchable evidence passages with a source and status for each fact, two levels of topics, prepared summaries and questions, and reader preferences, follows and account state.
+The prototype uses **599 demo records across 503 stories**, covering real events from October to December 2026. They were written for this project in fresh words and are labelled as demo records. They are not Indian Express reporting. Each article is stored in paragraphs with their sources, so Khabri can show what an answer is based on. The PostgreSQL archive also holds stories, two levels of topics, prepared summaries and questions, and reader preferences, follows and accounts.
 
 The relational structure allows multiple readers to follow the same story independently and multiple articles or passages to reference the same source. In production, an authorised newsroom feed or export would replace this demo corpus. The demo does not access live Indian Express content or subscription systems.
 
@@ -113,12 +113,13 @@ The [Twilio webhook](backend/whatsapp.py) reuses the same news functions and arc
 
 ## Evaluation and next steps
 
-Two evaluations are in place. Each writes an Excel workbook:
+Three small evaluations are in place. Each writes an Excel workbook, and most questions check more than one thing, to keep model costs low:
 
-- [Right decision](backend/eval_routing.py): 40 reader messages, each asked three times. It scores whether the model picks the right tool with the right details, or correctly looks nothing up, both on average and every time. It makes 120 paid model calls.
-- [Search](backend/eval_search.py): 30 questions with known answers. It scores how often the right report comes first, in the top three, or at all. It calls no model.
+- [Right decision](backend/eval_routing.py): 20 messages, each asked three times. Does Khabri pick the right action with the right details, ask when a message is unclear, and turn down unrelated work? Scored on average and on getting it right every time.
+- [Search](backend/eval_search.py): 30 questions with known answers. How often is the right report first, in the top three, or returned at all? It calls no chat model.
+- [Claims](backend/eval_claims.py): 6 claims covering 7 facts. Is the verdict right, does it cite the right report, and is it ever confident but wrong?
 
-Still to evaluate: whether briefings respect reading budgets and retain important news, whether memory and story updates behave correctly, and whether verification and simplification preserve evidence, attribution and uncertainty. Track latency and model usage alongside task success and the reader's sense of being informed.
+Still to evaluate: whether briefings respect reading budgets and retain important news, whether memory and story updates behave correctly, and whether simplification preserves attribution and uncertainty. Track latency and model usage alongside task success and the reader's sense of being informed.
 
 Next: complete WhatsApp delivery, implement scheduled briefings, expand evaluation and explore an authorised publisher archive. Behavioural and cross-agent personalisation can follow.
 

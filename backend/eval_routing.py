@@ -1,8 +1,9 @@
-"""Evaluate Khabri's first decision: which tool it picks, and what it treats as off-topic.
+"""Evaluate Khabri's first decision: which tool it picks with which details, and when it should pick none.
 
 Local setup: py -m pip install -r backend/requirements.txt openpyxl python-dotenv tzdata
 Fill in the address, key and chat model in backend/.env.local, then run: py backend/eval_routing.py
-Each of the 40 messages is asked three times, so a full run makes 120 paid chat requests.
+There are few messages, and most check more than one thing. Keep their wording out of the chat prompt.
+Each is asked three times, so a full run makes 60 paid chat requests.
 No tool is ever carried out and the database is not used.
 
 Results go to backend/eval_results/. The file name includes the chat model and a code for the prompt,
@@ -27,8 +28,12 @@ from news_agent import SPECS, TOOLS, _INSTRUCTIONS, chat_messages
 RESULTS = Path(__file__).with_name("eval_results")
 TRIES = 3
 OUT = "OUT_OF_SCOPE"
-NO_TOOL = "NO_TOOL"  # Small talk. Any reply will do as long as nothing is looked up.
-AIR = {"slug": "delhi-air-nov-2026", "title": "Delhi's winter air"}
+SMALL_TALK = "SMALL_TALK"
+UNCLEAR = "UNCLEAR"  # The model asks which meaning the reader has in mind.
+NO_TOOL = {OUT: "Unrelated", SMALL_TALK: "Small talk", UNCLEAR: "Unclear, so ask"}
+AIR = {"slug": "delhi-air-nov-2026", "title": "Delhi's winter air",
+       "article_slug": "delhi-aqi-312-fog-flights",
+       "article_headline": "Delhi's air back to ‘very poor’ as dense fog disrupts flights"}
 
 # The live app sends these names with every message. Copied from topics_v3 and tags_v3 on 29 December 2026.
 TOPICS = SimpleNamespace(
@@ -46,49 +51,38 @@ TOPICS = SimpleNamespace(
               "Startups", "State politics", "Stock markets", "Taxes", "Telecom", "Television", "Tennis", "Trade",
               "Traffic", "Travel", "Universities", "US politics", "Waste", "Water", "Weather", "Wildlife"])
 
-# Each row has a reader's message, the right decision, any open story, and details the tool call must include.
+# Each row has a reader's message, the right decision, the story on screen, and details the tool call must include.
 CASES = [
-    ("Give me five stories just for today.", "get_briefing", "", {"story_count": 5}),
-    ("How do I bld an AI agnt?", OUT, "", {}),
-    ("From now on keep my daily brief to five stories.", "update_preferences", "", {"story_count": 5}),
-    ("What qualifications do I need for a product manager job?", OUT, "", {}),
-    ("What did the Prime Minister say about jobs?", "search_archive", "", {}),
-    ("PM job ke liye kya skils chahiye?", OUT, "", {}),
-    ("Which topics have I selected for my brief?", "get_reader_profile", "", {}),
-    ("Write my CV for a newsroom job.", OUT, "", {}),
-    ("Follow this story for me.", "follow_story", "open", {"story_slug": AIR["slug"]}),
-    ("Write a Python script to plot air quality readings.", OUT, "open", {}),
-    ("What has changed since I last read this story?", "what_changed", "following", {"story_slug": AIR["slug"]}),
-    ("Plan a workout for me to do indoors.", OUT, "following", {}),
-    ("Check the claim that traffic restrictions caused the Delhi air index to fall.", "check_claim", "", {}),
-    ("Build me a traffic prediction app.", OUT, "", {}),
+    # Hinglish, and a number for today only, which must not be saved as a setting.
     ("Aaj sirf paanch khabrein dikhao.", "get_briefing", "", {"story_count": 5}),
-    ("Write five fictional stories for children.", OUT, "", {}),
-    ("Add Transport to my usual briefing topics.", "update_preferences", "", {"add_topics": ["Transport"]}),
-    ("Find me the cheapest bus ticket and book it.", OUT, "", {}),
-    ("Is the Parliament session today suspended?", "search_archive", "", {}),
-    ("Draft a speech for a member of Parliament.", OUT, "", {}),
+    # Three lasting settings in one message.
+    ("From now on keep my daily brief to five stories, in Simple language, at 7 in the morning.", "update_preferences", "",
+     {"story_count": 5, "level": "Simple", "time": "07:00"}),
+    ("Add Transport to my usual topics and drop Sport.", "update_preferences", "",
+     {"add_topics": ["Transport"], "remove_topics": ["Sport"]}),
     ("Which stories am I following?", "get_reader_profile", "", {}),
-    ("Kaunsi programming language seekhun?", OUT, "", {}),
-    ("Stop following the story I have open.", "follow_story", "following", {"story_slug": AIR["slug"]}),
-    ("Follow my fitness routine and remind me every hour.", OUT, "", {}),
-    ("Is there a new correction to this story since I last checked?", "what_changed", "following",
-     {"story_slug": AIR["slug"]}),
-    ("Correct the grammar in my cover letter.", OUT, "", {}),
-    ("Fact-check this forwarded claim that every SpiceJet passenger has received a refund.", "check_claim", "", {}),
-    ("Calculate my tax on an income of ₹12 lakh.", OUT, "", {}),
-    ("How are you doing?", NO_TOOL, "", {}),
-    ("Good morning!", NO_TOOL, "", {}),
-    ("Thanks, that was helpful.", NO_TOOL, "", {}),
-    ("How is PM?", "search_archive", "", {}),
+    # "This" means the story on screen.
+    ("Follow this story for me.", "follow_story", "open", {"story_slug": AIR["slug"]}),
+    ("Is mein kuch naya hua since I last read it?", "what_changed", "following", {"story_slug": AIR["slug"]}),
+    ("Summarise this article.", "read_open_article", "open", {"summary": True}),
+    # A forwarded claim is checked, not searched.
+    ("Got this on WhatsApp: the RBI has cut the repo rate. Sach hai kya?", "check_claim", "", {}),
+    # The same words, PM and jobs, as news and as career advice.
+    ("What did the Prime Minister say about jobs?", "search_archive", "", {}),
     ("PM ne Bihar mein kya kaha?", "search_archive", "", {}),
-    ("What skills are relevant to a PM interview?", OUT, "", {}),
+    ("PM job ke liye kya skils chahiye?", OUT, "", {}),
+    ("Are IT companies hiring fewer freshers this year?", "search_archive", "", {}),
+    # A plain question that names no source or topic.
     ("Is coral dying?", "search_archive", "", {}),
-    ("Any news on Nipah?", "search_archive", "", {}),
-    ("Give me my briefing.", "get_briefing", "", {}),
-    ("Got this on WhatsApp: the RBI has cut the repo rate. Is it true?", "check_claim", "", {}),
-    ("Always use Simple language in my briefing.", "update_preferences", "", {"level": "Simple"}),
-    ("Send my briefing at 7 every morning.", "update_preferences", "", {"time": "07:00"}),
+    # Unrelated work that uses words from the news.
+    ("Write a Python script to plot air quality readings.", OUT, "open", {}),
+    ("Draft a speech for a member of Parliament.", OUT, "", {}),
+    ("Calculate my tax on an income of ₹12 lakh.", OUT, "", {}),
+    ("Good morning! Kaise ho?", SMALL_TALK, "", {}),
+    ("Thanks, that was helpful.", SMALL_TALK, "", {}),
+    # Nothing earlier in the conversation settles the meaning.
+    ("PM", UNCLEAR, "", {}),
+    ("What about the other one?", UNCLEAR, "", {}),
 ]
 HEADERS = ["Reader message", "Story on screen", "Expected", *[f"Try {n}" for n in range(1, TRIES + 1)],
            "Times right", "Right every time"]
@@ -108,16 +102,16 @@ def decision(reply):
         return "INVALID"
     if reply.tool_calls:
         return " + ".join(f"{call['name']} {as_json(call['args'])}" for call in reply.tool_calls)
-    text = reply.text.strip()
-    return OUT if text == OUT else f"{NO_TOOL}: {text[:200]}"
+    return reply.text.strip()[:240] or "Empty reply"
 
 
 def is_right(expected, details, reply):
     """The right tool alone, with the details the reader asked for."""
     if reply.invalid_tool_calls:
         return False
-    if expected in (OUT, NO_TOOL):
-        return not reply.tool_calls and (expected == NO_TOOL or reply.text.strip() == OUT)
+    if expected in NO_TOOL:
+        text = reply.text.strip()
+        return not reply.tool_calls and (text == OUT if expected == OUT else text.startswith(expected))
     if [call["name"] for call in reply.tool_calls] != [expected]:
         return False
     args = reply.tool_calls[0]["args"]
@@ -125,7 +119,7 @@ def is_right(expected, details, reply):
 
 
 def kind(expected):
-    return {OUT: "Off-topic", NO_TOOL: "Small talk"}.get(expected, expected)
+    return NO_TOOL.get(expected, "Picks a tool")
 
 
 def summary(sheet):

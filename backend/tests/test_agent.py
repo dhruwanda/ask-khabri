@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 import psycopg
 
 from main import app
+import eval_claims
 import eval_routing
 import eval_search
 from accounts import SESSION_COOKIE
@@ -63,9 +64,7 @@ class EvaluationTests(unittest.TestCase):
 
         def correct(case):
             _, expected, _, details = case
-            if expected == eval_routing.OUT:
-                return answer(expected)
-            return answer("Hello!") if expected == eval_routing.NO_TOOL else calls((expected, details))
+            return answer(expected) if expected in eval_routing.NO_TOOL else calls((expected, details))
 
         # The first message goes wrong once, by asking for the wrong number of stories.
         right = [correct(case) for case in eval_routing.CASES]
@@ -79,9 +78,20 @@ class EvaluationTests(unittest.TestCase):
             eval_routing.main()
             [path] = Path(folder).iterdir()
             rows, answered = eval_routing.summary(eval_routing.load_workbook(path)["Answers"])
-        self.assertEqual(answered, 120)
-        self.assertEqual(rows[0], ("All messages", 40, 119 / 120, 39 / 40))
+        self.assertEqual(answered, 60)
+        self.assertEqual(rows[0], ("All messages", 20, 59 / 60, 19 / 20))
         self.assertIn('"subjects":["Air quality"', gateway.requests[0]["input"][1]["content"])
+
+    def test_claim_scores(self):
+        def finding(text, verdict, *slugs):
+            return {"text": text, "verdict": verdict, "explanation": "", "citations": [s + "#1" for s in slugs]}
+
+        elephants, solar = eval_claims.CASES[0][2][0], eval_claims.CASES[4][2]
+        old = eval_claims.score(elephants, [finding("Elephants moved", "supported", "karnataka-56-elephants-bhadra-opposition")])
+        self.assertEqual((old["right"], old["cited"], old["confident_wrong"]), (False, False, True))
+        findings = [finding("Applications are paused", "supported", "pm-surya-ghar-rooftop-solar-applications-paused"),
+                    finding("They open on January 4", "unresolved", "pm-surya-ghar-applications-reopen-january-4")]
+        self.assertEqual([eval_claims.score(part, findings)["right"] for part in solar], [True, False])
 
     def test_search_places(self):
         self.assertEqual(eval_search.place(["b", "c"], ["a", "c", "b"]), 2)
@@ -1023,6 +1033,17 @@ class ReaderAgentTests(unittest.TestCase):
         claim = "An orbital hospital opened on Pluto."
         self.check_with_openai(claim, plan(claim, ["orbital hospital"]), assess("not_covered", "Nothing.", []),
                                as_of="2026-12-09T23:59:59+05:30")
+
+    def test_claim_evaluation_runs_the_real_check(self):
+        for _, text, _ in eval_claims.CASES:
+            self.gateway.queue += [plan(text, ["zebra"]), assess("not_covered", "No report covers this.", [])]
+        with patch("builtins.print"), TemporaryDirectory() as folder:
+            results, tokens = eval_claims.check_all(TEST_DB)
+            rows = dict(eval_claims.write_results(results, tokens, Path(folder) / "claims.xlsx"))
+        self.assertFalse(self.gateway.queue)
+        self.assertEqual(rows["Verdict right"], "1 of 7")  # Only the claim that the archive really lacks.
+        self.assertEqual(rows["Confident but wrong"], "0 of 7")
+        self.assertEqual(set(tokens), {"cheap-extractor", "evidence-model"})
 
     def test_endpoint_offline_does_not_affect_standard_edition(self):
         with patch.dict(os.environ, KHABRI_LLM_BASE_URL=""):
