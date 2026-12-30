@@ -29,7 +29,7 @@ Beyond answering questions, the agent can interpret instructions, select tools, 
 
 The agent distinguishes a one-off request from a standing instruction, resolves the story, updates the reader's preferences and assembles a briefing. It can ask for clarification if the intended story is ambiguous. Saved preferences and follows persist across sessions.
 
-A bounded LangChain tool-calling loop exposes seven tools across six product capabilities:
+A bounded LangChain tool-calling loop exposes eight tools across seven product capabilities:
 
 | Capability | Tools and implementation |
 | --- | --- |
@@ -41,13 +41,15 @@ A bounded LangChain tool-calling loop exposes seven tools across six product cap
 | The article on screen | `read_open_article`, for a summary that ends with a question, or an answer from that article |
 | Claim verification | `check_claim` — a bounded evidence investigation |
 
+In the same model call that picks a tool, the LLM first judges the message itself. Small talk gets a short reply, unrelated work is turned down, and a message with two possible meanings gets a clarifying question. None of these searches the archive.
+
 The LLM decides which operations to invoke; Python validates and executes them against the authenticated reader's profile. Readers can name a topic in their own words: “trains” becomes Railways, and an unclear or unknown word is asked about, never guessed. Persistent reader memory is separate from short-term conversational context. Preferred delivery times can be saved, although scheduled delivery is not implemented yet.
 
 ## Product and design choices
 
 ### Personalisation without overcorrection
 
-Three levels of personalisation were considered: **explicit** choices (implemented), **behavioural** learning from reading patterns and feedback, and **cross-agent** import of reader-approved preferences to address the cold-start problem. The latter two remain future opportunities. A reader can explore a topic without automatically changing their interests. Cross-agent integration could share selected preferences, not unrestricted access to another assistant's memory.
+Three levels of personalisation were considered: **explicit** choices (implemented), **behavioural** learning from reading patterns (a deliberately small first step, described below), and **cross-agent** import of reader-approved preferences to address the cold-start problem. The last remains a future opportunity. A reader can explore a topic without automatically changing their interests. Cross-agent integration could share selected preferences, not unrestricted access to another assistant's memory.
 
 > Personalisation should help determine what deserves the reader's attention, not determine what version of reality the reader receives.
 
@@ -125,7 +127,7 @@ Three small evaluations are in place. Each writes an Excel workbook, and most qu
 
 Still to evaluate: whether briefings respect reading budgets and retain important news, whether memory and story updates behave correctly, and whether simplification preserves attribution and uncertainty. Track latency and model usage alongside task success and the reader's sense of being informed.
 
-Next: complete WhatsApp delivery, implement scheduled briefings, expand evaluation and explore an authorised publisher archive. Behavioural and cross-agent personalisation can follow.
+Next: complete WhatsApp delivery, implement scheduled briefings, expand evaluation and explore an authorised publisher archive. Cross-agent personalisation can follow.
 
 ## Running the prototype
 
