@@ -1,0 +1,11 @@
+Claim 1 of 6
+Claim 2 of 6
+Claim 3 of 6
+Claim 4 of 6
+Claim 5 of 6
+Claim 6 of 6
+Verdict right: 7 of 7
+Right report cited: 7 of 7
+Confident but wrong: 0 of 7
+No answer: 0 of 7
+Saved /home/runner/work/ask-khabri/ask-khabri/backend/eval_results/fact-check_2026-12-30_1234.xlsx
