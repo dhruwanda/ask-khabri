@@ -76,6 +76,11 @@ def web_search_available():
     return openai_reasoning(settings_for("keyword_extraction").model)
 
 
+def images_available():
+    """OpenAI's GPT-5 and later read pictures. Groq's GPT-OSS models take text only."""
+    return openai_reasoning(settings_for("keyword_extraction").model)
+
+
 def model_call_limit():
     return MAX_MODEL_CALLS_WITH_WEB if web_search_available() else MAX_MODEL_CALLS
 
@@ -182,12 +187,12 @@ class ModelRun:
         finally:
             event["ms"] = round((monotonic() - started) * 1000)
 
-    def structured(self, purpose, schema, instruction, payload, *, web=False):
-        """One validated answer. With web, the model may search first, and pages_read lists what it consulted."""
+    def structured(self, purpose, schema, instruction, payload, *, web=False, image=None):
+        """One validated answer. An image is a data URL shown beside the payload. With web, the model may search first, and pages_read lists what it consulted."""
         # Include the actual dated passages and model settings in comparison cache keys.
         # A new correction, source, or revised passage causes a fresh assessment.
         body = as_json(payload)
-        key = sha256(as_json([self.scope, str(settings_for(purpose)), instruction, schema.__name__, body]).encode()).digest()
+        key = sha256(as_json([self.scope, str(settings_for(purpose)), instruction, schema.__name__, body, image]).encode()).digest()
         with _CACHE_LOCK:
             cached = _CACHE.get(key)
         if cached is not None:
@@ -198,7 +203,9 @@ class ModelRun:
         # Forcing the answer tool would skip the search, so with web the instruction asks for it instead.
         options = ({"choose": "auto", "max_tool_calls": 3, "include": ["web_search_call.action.sources"]}
                    if web else {"choose": name})
-        reply = self.invoke(purpose, [SystemMessage(instruction), HumanMessage(body)],
+        content = body if image is None else [
+            {"type": "text", "text": body}, {"type": "image_url", "image_url": {"url": image, "detail": "high"}}]
+        reply = self.invoke(purpose, [SystemMessage(instruction), HumanMessage(content)],
                             [WEB_SEARCH, *specs] if web else specs, **options)
         try:
             if len(reply.tool_calls) != 1 or reply.tool_calls[0]["name"] != name:

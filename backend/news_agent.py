@@ -49,7 +49,7 @@ TOOLS = {
     "search_archive": (ChatSearch, "One search. Give the distinctive words, names and places. Reports matching more of them come first. Review results before refining. Use browse for coverage options and level for a prepared rewrite."),
     "follow_story": (FollowAction, "Follow or unfollow one resolved developing story when the reader asks."),
     "what_changed": (ChangesQuery, "Read material updates and corrections. For 'since I last read', omit since so the saved reading time is used. Supply since only when the reader gives a date."),
-    "check_claim": (ClaimRequest, "Investigate pasted claims and causal assertions, compare passages and return cited findings. Preserve the reader's wording."),
+    "check_claim": (ClaimRequest, "Investigate pasted claims, links and causal assertions. Keep any link in text, since the tool opens it. Compare passages and return cited findings. Preserve the reader's wording."),
 }
 SPECS = [tool_spec(name, description, schema) for name, (schema, description) in TOOLS.items()]
 

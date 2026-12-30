@@ -14,3 +14,19 @@ export function readingParagraphs(body) {
   return Array.from({ length: blocks }, (_, i) =>
     stored.slice(Math.ceil(i * stored.length / blocks), Math.ceil((i + 1) * stored.length / blocks)).join(' '));
 }
+
+// Shrink a picture to what the model reads in full detail (about 2.5 million pixels). It also drops the photo's location data.
+export async function smallerImage(file) {
+  const picture = await createImageBitmap(file);
+  const { width, height } = picture;
+  const scale = Math.min(1, Math.sqrt(2_500_000 / (width * height)), 8000 / Math.max(width, height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(picture, 0, 0, canvas.width, canvas.height);
+  picture.close();
+  return canvas.toDataURL('image/jpeg', 0.88);
+}
