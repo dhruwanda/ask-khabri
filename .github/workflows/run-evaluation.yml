@@ -1,0 +1,97 @@
+# Runs one paid evaluation on GitHub's computers. It starts only when someone with write access presses
+# "Run workflow", because each run spends OpenAI credit. The repository is public, so the log and results are too.
+name: Run an evaluation
+
+on:
+  workflow_dispatch:
+    inputs:
+      evaluation:
+        description: Which evaluation?
+        type: choice
+        options:
+          - Right decision (about 3 US cents)
+          - Claims (about 30 US cents)
+
+permissions:
+  contents: write  # Only the last step uses this, to save results on the eval-results branch.
+
+concurrency:
+  group: evaluation  # A second press waits instead of running at the same time.
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install the libraries
+        run: pip install -q -r backend/requirements.txt openpyxl python-dotenv tzdata
+
+      - name: Run the evaluation
+        env:
+          EVALUATION: ${{ inputs.evaluation }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          SUPABASE_POOLER_URI: ${{ secrets.SUPABASE_POOLER_URI }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          KHABRI_LLM_BASE_URL: https://api.openai.com/v1
+          KHABRI_CHAT_MODEL: gpt-6-luna
+          KHABRI_KEYWORD_EXTRACTION_MODEL: gpt-6-luna
+          KHABRI_REASONING_MODEL: gpt-6.2-sol
+        run: |
+          set -euo pipefail
+          needs() { [ -n "${!1}" ] || { echo "::error::Add the repository secret $1 first."; exit 1; }; }
+          needs OPENAI_API_KEY
+          # A pasted key can bring a space or a line break with it.
+          KHABRI_LLM_API_KEY=$(printf %s "$OPENAI_API_KEY" | tr -d '[:space:]')
+          export KHABRI_LLM_API_KEY
+          case "$EVALUATION" in
+            Claims*)
+              needs SUPABASE_POOLER_URI
+              needs SUPABASE_DB_PASSWORD
+              # The password also appears in the connection address in an encoded form. Hide that too.
+              python -c 'import os, urllib.parse as u; print("::add-mask::" + u.quote(os.environ["SUPABASE_DB_PASSWORD"], safe=""))'
+              script=eval_claims ;;
+            *)
+              unset SUPABASE_POOLER_URI SUPABASE_DB_PASSWORD
+              script=eval_routing ;;
+          esac
+          mkdir -p backend/eval_results
+          python -u "backend/$script.py" 2>&1 | tee "backend/eval_results/$script.txt"
+
+      - name: Show the scores
+        if: always()
+        run: |
+          for log in backend/eval_results/*.txt; do
+            [ -e "$log" ] && { echo '```'; tail -n 12 "$log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit 0
+
+      - name: Save the results
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [ -d backend/eval_results ] || exit 0
+          remote="https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git"
+          saved=$(mktemp -d)
+          if ! git clone -q --depth 1 --branch eval-results "$remote" "$saved" 2>/dev/null; then
+            git init -q -b eval-results "$saved"
+            git -C "$saved" remote add origin "$remote"
+            # This branch holds results only, so Vercel must not try to build it.
+            echo '{"git": {"deploymentEnabled": false}}' > "$saved/vercel.json"
+          fi
+          folder="$saved/$(date -u +%Y-%m-%d_%H%M)_run-$GITHUB_RUN_NUMBER"
+          mkdir -p "$folder"
+          cp backend/eval_results/* "$folder/"
+          echo "Code version: $GITHUB_SHA" > "$folder/version.txt"
+          cd "$saved"
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Save evaluation run $GITHUB_RUN_NUMBER"
+          git push -q origin eval-results

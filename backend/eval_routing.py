@@ -1,7 +1,8 @@
 """Evaluate Khabri's first decision: which tool it picks with which details, and when it should pick none.
 
-Local setup: py -m pip install -r backend/requirements.txt openpyxl python-dotenv tzdata
-Fill in the address, key and chat model in backend/.env.local, then run: py backend/eval_routing.py
+Local setup (Python 3.10 or later): python3 -m pip install -r backend/requirements.txt openpyxl python-dotenv tzdata
+Fill in the address, key and chat model in backend/.env.local, then run: python3 backend/eval_routing.py
+On Windows, type py instead of python3. Or press Run in GitHub: Actions, "Run an evaluation".
 There are few messages, and most check more than one thing. Keep their wording out of the chat prompt.
 Each is asked three times, so a full run makes 60 paid chat requests.
 No tool is ever carried out and the database is not used.
