@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { currentLevel, defaultPreferences, readingParagraphs, smallerImage } from './news';
 import { api, Session } from './session';
-import { CitedReply, Evidence, reportDate, reportDay, sourceNumbers, ToolResult, ToolTrace } from './agent-results';
+import { citedSources, CitedReply, Evidence, reportDate, reportDay, Sources, ToolResult, ToolTrace } from './agent-results';
 
 const primaryTopics = ['India', 'Delhi', 'Economy', 'Civic', 'Sport', 'Science'];
 const extraTopics = ['World', 'Politics', 'Technology', 'Health', 'Climate', 'Education', 'Culture', 'Business', 'Law', 'Transport'];
@@ -496,7 +496,8 @@ function NewsApp({ profile, leave, signup }) {
   }
 
   function openEvidence(passages) {
-    openStory(passages[0].article_slug, false, passages);
+    // An answer that used most of an article, such as a summary, would only repeat it in the quote box.
+    openStory(passages[0].article_slug, false, passages.length <= 2 ? passages : null);
   }
 
   async function showAnswerSource(id) {
@@ -585,11 +586,7 @@ function NewsApp({ profile, leave, signup }) {
     }
   }
 
-  const opened = screen.article ?? catalogue.find((article) => article.slug === screen.id) ?? (screen.evidence ? {
-    slug: screen.evidence.article_slug, story_slug: screen.evidence.story_slug,
-    headline: screen.evidence.headline, published_at: screen.evidence.published_at,
-    section: 'Reporting', record_type: 'demo', questions: [],
-  } : null);
+  const opened = screen.article ?? catalogue.find((article) => article.slug === screen.id);
   const topicNames = [...(preferences?.topics ?? []), ...(preferences?.subjects ?? [])];
   const archiveAvailable = edition && !archiveError;
   const countStories = (cards) => `${cards.length} ${cards.length === 1 ? 'story' : 'stories'}`;
@@ -674,14 +671,15 @@ function NewsApp({ profile, leave, signup }) {
                 ) : <Preferences onSave={savePreferences} saving={saving} error={actionError} />)}
                 <div className="messages" aria-live="polite">
                   {messages.map((message, index) => {
-                    const numbers = sourceNumbers(message.results, message.reply);
+                    const sources = citedSources(message.results, message.reply);
                     return <div key={index} className="exchange">
                       <p className="user-bubble">{message.question}</p>
                       <div className="reply-bubble">
                         {message.pending && <p role="status">Looking into that…</p>}
-                        {message.reply && <CitedReply message={message} numbers={numbers} onOpen={openEvidence} />}
-                        {message.results?.map((result, i) => <ToolResult key={i} result={result} numbers={numbers}
+                        {message.reply && <CitedReply reply={message.reply} sources={sources} onOpen={openEvidence} />}
+                        {message.results?.map((result, i) => <ToolResult key={i} result={result} sources={sources}
                           onOpen={openStory} onEvidence={openEvidence} />)}
+                        <Sources sources={sources} onOpen={openEvidence} />
                         <ToolTrace trace={message.trace} />
                       </div>
                     </div>;
@@ -816,6 +814,7 @@ function NewsApp({ profile, leave, signup }) {
               </form>
               {check && <section className="check-result" aria-live="polite">
                 <ToolResult result={check} onOpen={openStory} onEvidence={openEvidence} />
+                <Sources sources={citedSources([check])} onOpen={openEvidence} />
                 <ToolTrace trace={check.trace} />
               </section>}
             </>}

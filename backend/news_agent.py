@@ -90,8 +90,9 @@ For mixed requests, handle only the news or reader tasks.
 For a request about the article on screen, use read_open_article.
 open_story.article_headline is the article on screen. recent.article is the last one discussed, for a reply that
 continues that conversation. Never search for the open article. If its passages do not answer the question, search.
-Write a summary in three to five plain sentences, citing the passages, and keep who said what. End it with one of
-the article's saved questions that the summary has not already answered, copied exactly.
+Write a summary in three to five plain sentences, citing the passages, and keep who said what. End it by
+offering to answer one of the article's saved questions that the summary has not already answered. Speak to the
+reader, as in "Would you like to know whether the road has reopened?", and say "you" where the question says "I".
 
 For news, search the archive even when the answer may be unknown. Never use general knowledge.
 Search for the distinctive subject first. Keep names intact. Never search whole questions or plan
@@ -210,16 +211,41 @@ def clarifying_question(content):
     return said if said.endswith("?") and len(said) <= 300 and "#" not in said else UNCLEAR_REPLY
 
 
+# A question that starts with a name, "I" or "My" keeps its capital letter.
+_QUESTION_WORDS = {"What", "How", "Who", "Why", "Is", "When", "Will", "Which", "Can", "Where", "Does", "Has", "Are", "Did", "Do",
+                   "Was", "Were", "Until", "Have", "At", "Am", "Could", "From", "Had", "Must", "Should", "On", "In", "If", "By", "Would"}
+
+
+def with_offer(reply, questions):
+    """End a summary by offering a saved question, unless the model already made an offer in its own words."""
+    reply = reply.rstrip()
+    question = next((q for q in questions if reply.endswith(q)), None)
+    if question:
+        reply = reply.removesuffix(question).rstrip()
+    elif reply.endswith("?") or not questions:
+        return reply
+    else:
+        question = questions[0]
+    if question.split()[0] in _QUESTION_WORDS:
+        question = question[0].lower() + question[1:]
+    return f"{reply}\n\nWould you like to know: {question}".lstrip()
+
+
+def remembered(reply):
+    """The start of a reply for the next turn. A closing question is kept, so that "yes" still has a meaning."""
+    if len(reply) <= 500 or not reply.endswith("?"):
+        return reply[:500]
+    question = re.split(r"(?<=[.!?])\s+|\n+", reply)[-1][-300:]
+    return f"{reply[:490 - len(question)]} … {question}"
+
+
 def article_reply(content, result, summary):
     """Use the model's words only when they cite this article. A summary otherwise falls back to the stored one."""
     cited = set(re.findall(r"[a-z0-9-]+#\d+", content))
     grounded = cited and cited <= {p["citation_id"] for p in result["passages"]}
     if not summary:
         return content if grounded else NOT_ESTABLISHED
-    reply = content if grounded else result["articles"][0]["summary"]
-    if result["questions"] and not reply.rstrip().endswith("?"):
-        reply = f"{reply} {result['questions'][0]}"
-    return reply
+    return with_offer(content if grounded else result["articles"][0]["summary"], result["questions"])
 
 
 def small_talk(content):
@@ -471,6 +497,8 @@ def chat_turn(reader, request, session_key, run):
                     reply = article_reply(content, read[-1], turn.summarising)
                 elif searches:
                     reply = archive_reply(content, searches + read)
+                    if read and turn.summarising and reply not in ("", NOT_ESTABLISHED):
+                        reply = with_offer(reply, read[-1]["questions"])
                 elif content == "NOT_ESTABLISHED":
                     reply = NOT_ESTABLISHED
                 elif content.endswith("?") and not re.search(r"[a-z0-9-]+#\d+", content):
@@ -553,6 +581,8 @@ def chat_turn(reader, request, session_key, run):
             used = {p["story_slug"] for p in result["passages"] if p["citation_id"] in cited}
             for key in ("articles", "passages"):
                 result[key] = [item for item in result[key] if item["story_slug"] in used]
+        # Reports are listed when they are the answer or a choice. Reports an answer cites go under its sources.
+        result["listed"] = not cited or (not read and (result["browse"] or result["show_summaries"]))
     if not visible and not reply:
         reply = "Which developing story do you mean? Please give me its name."
     choices = {}
@@ -565,15 +595,15 @@ def chat_turn(reader, request, session_key, run):
             choices.update(story_choices([item["latest"]]))
     if not choices and turn.opened:
         choices = {turn.opened["slug"]: turn.opened["title"]}
-    summary = reply or " ".join(r.get("text", "") for r in visible)
+    summary = remembered(reply or " ".join(r.get("text", "") for r in visible))
     if reply.endswith("?"):
         # The reader can refer to the reports in the same order as the displayed cards.
-        titles = [a["headline"] for r in visible if r["tool"] == "search_archive" for a in r.get("articles", [])]
+        titles = [a["headline"] for r in visible if r.get("listed") for a in r["articles"]]
         if titles:
             summary += "\n" + "\n".join(f"{i}. {title}" for i, title in enumerate(titles, 1))
     history = prior.get("messages", []) + [
         {"role": "user", "content": request.message[:400]},
-        {"role": "assistant", "content": summary[:500]},
+        {"role": "assistant", "content": summary},
     ]
     context = {"choices": dict(list((choices or prior.get("choices", {})).items())[:12]),
                "asked_to_choose": any(r.get("status") == "choose" for r in visible),

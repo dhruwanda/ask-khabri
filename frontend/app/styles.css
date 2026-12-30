@@ -271,10 +271,11 @@ details p { color: var(--muted); padding-top: 7px; }
 .tool-result small, .sources small, .result-story small, .cited-passage small { display: block; font-size: .77rem; }
 .tool-result p, .sources p { margin: .4rem 0; white-space: pre-line; }
 .result-story, .finding, .cited-passage { margin: .75rem 0; }
-.result-story .text-button, .source-link { text-align: left; }
-.source-link { color: var(--accent); }
-.source-link:hover { text-decoration: underline; }
-.source-links { margin: .3rem 0; padding: 0; list-style: none; display: grid; gap: .3rem; }
+.result-story .text-button { text-align: left; }
+.source-link { display: inline-flex; vertical-align: -2px; padding: 2px 4px; border: 0; background: none; color: var(--accent); }
+.source-link:hover { color: #6d231c; }
+.source-date { white-space: nowrap; }
+.source-list { margin: .5rem 0 0; padding: 0; list-style: none; display: grid; gap: .4rem; }
 .finding a { color: var(--accent); }
 .finding + .finding { border-top: 1px solid var(--line); padding-top: .6rem; }
 .check-result .finding p { margin: 0 0 .6rem; color: var(--ink); }

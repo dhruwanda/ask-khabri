@@ -30,7 +30,7 @@ import eval_fact_check
 import eval_tool_calling
 import eval_search
 from accounts import SESSION_COOKIE
-from news_agent import _context_signer
+from news_agent import _context_signer, with_offer
 from check_claim import ClaimRequest, check_claim
 from llm import ModelRun, ModelUnavailable, openai_reasoning, settings_for
 from gateway import TestGateway, answer, calls
@@ -309,19 +309,43 @@ class ReaderAgentTests(unittest.TestCase):
         read = calls(("read_open_article", {"summary": True}))
         cited = self.chat("Summarize this article for me", read, answer("The index fell to 172. air-wind#1"),
                           open_article="air-wind")
-        self.assertEqual(cited["reply"], "The index fell to 172. air-wind#1 Question 1 on air-wind?")
+        self.assertEqual(cited["reply"], "The index fell to 172. air-wind#1\n\nWould you like to know: Question 1 on air-wind?")
         self.assertEqual([a["slug"] for a in cited["results"][0]["articles"]], ["air-wind"])
         sent = json.loads(self.gateway.requests[-1]["messages"][-1]["content"])
         self.assertEqual(len(sent["article"]["passages"]), 3)
         self.assertEqual(len(sent["saved_questions"]), 3)
         asked = self.chat("Summarise it", read, answer("It fell. air-wind#1 Question 2 on air-wind?"), open_article="air-wind")
-        self.assertTrue(asked["reply"].endswith("air-wind#1 Question 2 on air-wind?"))
+        self.assertTrue(asked["reply"].endswith("air-wind#1\n\nWould you like to know: Question 2 on air-wind?"))
+        own = "It fell. air-wind#1 Would you like to know whether the wind will last?"
+        self.assertEqual(self.chat("Summarise it", read, answer(own), open_article="air-wind")["reply"], own)
+        self.assertEqual(with_offer("Done. a#1 Is it safe?", ["Is it safe?"]), "Done. a#1\n\nWould you like to know: is it safe?")
+        self.assertTrue(with_offer("Done. a#1", ["My name is missing. What now?"]).endswith("know: My name is missing. What now?"))
         # Without a citation from this article the stored summary is used, not the model's words.
         for said in ("The index fell to 99.", "The airline stopped. airline-cuts#1", ""):
             with self.subTest(said=said):
                 result = self.chat("Summarise it", read, answer(said), open_article="air-wind")
                 self.assertTrue(result["reply"].startswith("Standard: Ring Road index falls to 172"))
                 self.assertTrue(result["reply"].endswith("?"))
+
+    def test_a_cited_answer_lists_reports_only_as_sources(self):
+        search = calls(("search_archive", {"terms": ["Ring Road"]}))
+        browse = calls(("search_archive", {"terms": ["Ring Road"], "browse": True}))
+        read = calls(("read_open_article", {"summary": True}))
+        cited = self.chat("Why did the Ring Road index fall?", search, answer("Wind. air-wind#1"))
+        self.assertIs(cited["results"][0]["listed"], False)
+        options = self.chat("What coverage do you have on Ring Road?", browse, answer("The index fell. air-wind#1 Which one?"))
+        self.assertIs(options["results"][0]["listed"], True)
+        # A summary of the open article that also looks at older reports still lists nothing, and still ends with an offer.
+        long = "It fell. " * 80 + "air-wind#1 air-dirty-day#1"
+        both = self.chat("Summarise it. How did the story evolve?", read, browse, answer(long + " Question 2 on air-wind?"),
+                         open_article="air-wind")
+        self.assertIs(both["results"][-1]["listed"], False)
+        self.assertTrue(both["reply"].endswith("Would you like to know: Question 2 on air-wind?"))
+        # The offer survives the shortened history, so "yes" can be understood.
+        self.chat("Yes", calls(("read_open_article", {"summary": False})), answer("Yes. air-wind#2"), context=both["context"])
+        sent = json.loads(self.gateway.requests[-2]["messages"][1]["content"])["recent"]["messages"][-1]["content"]
+        self.assertLessEqual(len(sent), 500)
+        self.assertTrue(sent.endswith("Would you like to know: Question 2 on air-wind?"))
 
     def test_the_article_just_discussed_answers_the_next_message_only(self):
         first = self.chat("Summarise it", calls(("read_open_article", {"summary": True})),
