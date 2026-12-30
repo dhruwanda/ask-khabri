@@ -1,0 +1,6 @@
+All questions: 30 questions, 80% first, 100% in the top 3, 100% returned at all
+Same words as the report: 7 questions, 71% first, 100% in the top 3, 100% returned at all
+Different words: 14 questions, 79% first, 100% in the top 3, 100% returned at all
+Newest report of the story: 9 questions, 89% first, 100% in the top 3, 100% returned at all
+No drop in the search score: right report first 80%, was 80%; in the top 3 100%, was 100%
+Saved /home/runner/work/ask-khabri/ask-khabri/backend/eval_results/search_2026-12-30_1148.xlsx
