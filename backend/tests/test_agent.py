@@ -106,6 +106,9 @@ class EvaluationTests(unittest.TestCase):
         places = [1, 3, None] + [1] * (len(eval_search.CASES) - 3)
         name, count, first, top, returned = eval_search.summary(places)[0]
         self.assertEqual((count, round(first * count), round(top * count), round(returned * count)), (30, 28, 29, 29))
+        for first, top, dropped in ((24, 6, False), (23, 7, True), (29, 0, True)):
+            places = [1] * first + [2] * top + [None] * (30 - first - top)
+            self.assertEqual(eval_search.compare(eval_search.summary(places)).startswith("SEARCH SCORE DROPPED"), dropped)
 
 
 class LinkTests(unittest.TestCase):

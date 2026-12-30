@@ -69,6 +69,8 @@ CASES = [
     (NEWEST, "Can I refuse food on Vande Bharat?", ["vande-bharat-meal-choice-restored"]),
     (NEWEST, "What is the unemployment rate now?", ["unemployment-november-2026-47-percent"]),
 ]
+# The score to keep, measured on 30 December 2026 with 599 articles. Raise it when search gets better.
+BASELINE = {"right report first": 0.8, "in the top 3": 1.0}
 HEADERS = ["Question", "Kind", "Right report", "Place", "What search returned, in order"]
 
 
@@ -87,6 +89,14 @@ def summary(places):
             for name, items in groups.items()]
 
 
+def compare(rows):
+    """One line that says whether search got worse than BASELINE, over all questions."""
+    _, _, first, top, _ = rows[0]
+    changes = [f"{name} {now:.0%}, was {was:.0%}" for (name, was), now in zip(BASELINE.items(), (first, top))]
+    dropped = any(now < was for was, now in zip(BASELINE.values(), (first, top)))
+    return ("SEARCH SCORE DROPPED: " if dropped else "No drop in the search score: ") + "; ".join(changes)
+
+
 def write_results(results, path):
     """results holds the slugs returned for each question, in the order of CASES."""
     book = new_book([("Questions", HEADERS, [50, 27, 48, 8, 60])])
@@ -98,7 +108,7 @@ def write_results(results, path):
             cell.alignment = Alignment(wrap_text=True, vertical="top")
     rows = summary(places)
     book["Summary"].column_dimensions["E"].width = 22
-    write_summary(book["Summary"], [("Reports up to", AS_OF.strftime("%d %B %Y"))],
+    write_summary(book["Summary"], [("Reports up to", AS_OF.strftime("%d %B %Y")), ("Compared with before", compare(rows))],
                   ["Kind of question", "Questions", "Right report first", "In the top 3", "Returned at all"], rows)
     path.parent.mkdir(exist_ok=True)
     book.save(path)
@@ -115,8 +125,10 @@ def main():
         hits = search_archive(dsn, ArchiveSearch(terms=[question], as_of=AS_OF))
         results.append([article["slug"] for article in hits["articles"]])
     path = RESULTS / f"search_{datetime.now():%Y-%m-%d_%H%M}.xlsx"
-    for name, count, first, top, returned in write_results(results, path):
+    rows = write_results(results, path)
+    for name, count, first, top, returned in rows:
         print(f"{name}: {count} questions, {first:.0%} first, {top:.0%} in the top 3, {returned:.0%} returned at all")
+    print(compare(rows))
     print(f"Saved {path}")
 
 
