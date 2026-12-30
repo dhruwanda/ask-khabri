@@ -38,6 +38,7 @@ A bounded LangChain tool-calling loop exposes seven tools across six product cap
 | Story tracking | `follow_story`, `what_changed` |
 | News retrieval | `search_archive` |
 | Simplification | Prepared language variants, available through briefing and archive retrieval |
+| The article on screen | `read_open_article`, for a summary that ends with a question, or an answer from that article |
 | Claim verification | `check_claim` — a bounded evidence investigation |
 
 The LLM decides which operations to invoke; Python validates and executes them against the authenticated reader's profile. Readers can name a topic in their own words: “trains” becomes Railways, and an unclear or unknown word is asked about, never guessed. Persistent reader memory is separate from short-term conversational context. Preferred delivery times can be saved, although scheduled delivery is not implemented yet.
@@ -52,7 +53,7 @@ Three levels of personalisation were considered: **explicit** choices (implement
 
 ### Ranking for a finite reading experience
 
-The current ranking is deterministic. Editorial priority and recency determine the lead; a limited boost for matching interests personalises the remaining selection. The briefing fits the chosen time or story limit, includes one article per story, makes room for meaningful followed-story updates and encourages variety among similarly ranked stories.
+The current ranking is deterministic. Editorial priority and recency determine the lead; a limited boost for matching interests personalises the remaining selection. A tag the reader opens clearly more often than usual adds 0.1 of a point, against 1 for a chosen topic, so a habit only settles near ties. It is kept as counts per tag, fades each month, and can be seen and switched off in Profile. The briefing fits the chosen time or story limit, includes one article per story, makes room for meaningful followed-story updates and encourages variety among similarly ranked stories.
 
 Different news has different rates of decay: an election result loses urgency faster than an investigation. The current recency rule is a baseline, with story-specific decay a possible refinement. With sufficient feedback, a statistical model could learn the relative importance of ranking signals. Clicks and dwell time alone, however, would be poor optimisation objectives for a product intended to help readers feel informed rather than keep them scrolling.
 

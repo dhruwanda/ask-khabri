@@ -25,6 +25,7 @@ from llm import openai_reasoning, settings_for
 from gateway import TestGateway, answer, calls
 from news_feed.ranking import Article, Reader, rank_cards
 from news_search import ArchiveSearch, search_archive
+from reader_actions import habit_tags
 
 AIR = "ring-road-air-dec-2026"
 AIRLINE = "cloudbridge-cuts-dec-2026"
@@ -114,7 +115,7 @@ class ReaderAgentTests(unittest.TestCase):
     def tearDown(self):
         with psycopg.connect(TEST_DB) as conn:
             # The archive has foreign keys on follows and tags as well as reader accounts.
-            for table in ("story_follows_v3", "reader_tags_v3", "readers_v3"):
+            for table in ("reader_habits_v3", "story_follows_v3", "reader_tags_v3", "readers_v3"):
                 conn.execute(f"DELETE FROM ie_mock.{table} WHERE reader_id=ANY(%s)", (self.accounts,))
 
     def signup(self):
@@ -177,6 +178,100 @@ class ReaderAgentTests(unittest.TestCase):
         solar = [c for c in lookup.call_args_list if "Surya" in " ".join(c.args[1].terms)]
         self.assertTrue(solar)
         self.assertFalse(any(c.kwargs.get("tags") for c in solar))
+
+    def test_open_article_is_summarised_and_ends_with_a_saved_question(self):
+        read = calls(("read_open_article", {"summary": True}))
+        cited = self.chat("Summarize this article for me", read, answer("The index fell to 172. air-wind#1"),
+                          open_article="air-wind")
+        self.assertEqual(cited["reply"], "The index fell to 172. air-wind#1 Question 1 on air-wind?")
+        self.assertEqual([a["slug"] for a in cited["results"][0]["articles"]], ["air-wind"])
+        sent = json.loads(self.gateway.requests[-1]["messages"][-1]["content"])
+        self.assertEqual(len(sent["article"]["passages"]), 3)
+        self.assertEqual(len(sent["saved_questions"]), 3)
+        asked = self.chat("Summarise it", read, answer("It fell. air-wind#1 Question 2 on air-wind?"), open_article="air-wind")
+        self.assertTrue(asked["reply"].endswith("air-wind#1 Question 2 on air-wind?"))
+        # Without a citation from this article the stored summary is used, not the model's words.
+        for said in ("The index fell to 99.", "The airline stopped. airline-cuts#1", ""):
+            with self.subTest(said=said):
+                result = self.chat("Summarise it", read, answer(said), open_article="air-wind")
+                self.assertTrue(result["reply"].startswith("Standard: Ring Road index falls to 172"))
+                self.assertTrue(result["reply"].endswith("?"))
+
+    def test_the_article_just_discussed_answers_the_next_message_only(self):
+        first = self.chat("Summarise it", calls(("read_open_article", {"summary": True})),
+                          answer("It fell. air-wind#1"), open_article="air-wind")
+        yes = self.chat("Yes, tell me", calls(("read_open_article", {"summary": False})),
+                        answer("Nobody has established the cause. air-wind#3"), context=first["context"])
+        self.assertEqual(yes["reply"], "Nobody has established the cause. air-wind#3")
+        moved = self.chat("Any Cloudbridge flights?", calls(("search_archive", {"terms": ["Cloudbridge"]})),
+                          answer("Two flights stopped. airline-cuts#1"), context=yes["context"])
+        lost = self.chat("Summarise this", calls(("read_open_article", {"summary": True})), answer(), context=moved["context"])
+        self.assertIn("don’t have an article open", lost["results"][0]["text"])
+        unknown = self.chat("Who won?", calls(("read_open_article", {"summary": False})), answer("NOT_ESTABLISHED"),
+                            open_article="air-wind")
+        self.assertIn("can’t establish", unknown["reply"])
+        self.assertEqual(unknown["results"], [])
+
+    def test_unclear_messages_get_a_question_and_keep_the_conversation(self):
+        result = self.chat("What about the bridge?", answer("UNCLEAR Do you mean the theft case or the repairs?"))
+        self.assertEqual(result["reply"], "Do you mean the theft case or the repairs?")
+        self.assertEqual(result["trace"]["tools"], [])
+        self.chat("The first", answer("UNCLEAR"), context=result["context"])
+        sent = json.loads(self.gateway.requests[-1]["messages"][1]["content"])
+        self.assertIn("theft case", str(sent["recent"]["messages"]))
+        self.assertIn("tell me a little more", self.chat("Hmm", answer("UNCLEAR The index is 172."))["reply"])
+
+    def test_reading_habits_need_a_clear_pattern(self):
+        self.assertEqual(habit_tags({"*": (20, 9), "trade": (5, 5)}), frozenset())
+        counts = {"*": (40, 10), "trade": (8, 3), "chess": (8, 2), "films": (4, 4), "roads": (5, 5)}
+        self.assertEqual(habit_tags(counts), {"trade", "roads"})
+
+    def test_reading_habits_are_counted_shown_and_switched_off(self):
+        def send(**body):
+            self.assertEqual(self.reader.post("/api/habits", json=body).status_code, 204)
+        def rows():
+            with psycopg.connect(TEST_DB) as conn:
+                return {t: (s, o) for t, s, o in conn.execute(
+                    "SELECT tag, shown, opened FROM ie_mock.reader_habits_v3 WHERE reader_id=%s", (self.name,))}
+        self.reader.put("/api/profile", json={**BASE, "topics": [], "story_count": 5})
+        self.assertEqual(self.edition()["habits"], {"enabled": True, "names": []})
+        send(shown=["chess-final", "train-timings", "not-a-report"])
+        send(opened=["chess-final"])
+        self.assertEqual(rows(), {"*": (2, 1), "chess": (1, 1), "railways": (1, 0)})
+        with psycopg.connect(TEST_DB) as conn:
+            conn.execute("UPDATE ie_mock.reader_habits_v3 SET shown=80, opened=20 WHERE reader_id=%s AND tag='*'", (self.name,))
+            conn.execute("UPDATE ie_mock.reader_habits_v3 SET shown=20, opened=20 WHERE reader_id=%s AND tag='chess'", (self.name,))
+        edition = self.edition()
+        self.assertEqual(edition["habits"]["names"], ["Chess"])
+        habits = {c["slug"]: c["ranking"]["reading_habit"] for c in self.reader.post(
+            "/api/archive", json={"personal": True, "story_count": 50}).json()["cards"]}
+        self.assertTrue(habits["chess-final"])
+        self.assertFalse(habits["train-timings"])
+        about = self.chat("What do you know about me?", calls(("get_reader_profile", {})), answer())
+        self.assertIn("Chess", about["results"][0]["text"])
+        with psycopg.connect(TEST_DB) as conn:
+            conn.execute("""UPDATE ie_mock.reader_habits_v3 SET counted_month=(date_trunc('month', now() AT TIME ZONE
+                'Asia/Kolkata') - interval '2 months')::date WHERE reader_id=%s""", (self.name,))
+        # Two months on, 80 and 20 have become 20 and 5, which is too little to go on.
+        self.assertEqual(self.edition()["habits"]["names"], [])
+        send(shown=["chess-final"])
+        self.assertEqual(rows()["*"], (21, 5))
+        send(enabled=False)
+        send(shown=["chess-final"])
+        self.assertEqual(rows()["*"], (21, 5))
+        self.assertEqual(self.edition()["habits"], {"enabled": False, "names": []})
+        self.assertEqual(TestClient(app).post("/api/habits", json={"shown": ["chess-final"]}).status_code, 401)
+
+    def test_a_habit_only_breaks_ties_and_never_changes_the_lead(self):
+        now = datetime.now(timezone.utc)
+        def article(slug, priority, tags=(), days=0):
+            return Article(slug, slug, slug, now - timedelta(days=days, minutes=len(slug)), priority, tags, slug, "Text.")
+        reports = [article("a", 5), article("bbb", 3), article("cccc", 3, ("chess", "films")), article("ddddd", 4),
+                   article("eeeeee", 5, ("chess",))]
+        ranked = rank_cards(reports, Reader(frozenset(), "standard", 5, None, habit_tags=frozenset({"chess", "films"})),
+                            now, mode="briefing", story_count=5)
+        self.assertEqual([c.article.slug for c in ranked], ["a", "eeeeee", "ddddd", "cccc", "bbb"])
+        self.assertAlmostEqual(ranked[3].score - ranked[4].score, 0.1)
 
     def test_briefing_uses_the_newest_unread_update_and_marks_it_read(self):
         now = datetime.now(timezone.utc)
@@ -502,7 +597,7 @@ class ReaderAgentTests(unittest.TestCase):
         self.assertEqual(len(self.gateway.requests), 5)
         tool_names = {t["function"]["name"] for t in self.gateway.requests[0]["tools"]}
         self.assertEqual(tool_names, {"get_briefing", "get_reader_profile", "update_preferences",
-                                      "follow_story", "what_changed", "search_archive", "check_claim"})
+                                      "follow_story", "what_changed", "search_archive", "check_claim", "read_open_article"})
 
     def test_profile_questions_read_only_the_signed_in_readers_settings(self):
         self.reader.put("/api/profile", json={**BASE, "topics": ["Transport"]})

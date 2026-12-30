@@ -1,5 +1,16 @@
 -- Fictional news for the tests only. Load after the _v3 tables and the topic list, into a disposable database.
 -- Paragraph marks: "A" confirmed, "A~" claimed, "A!" disputed, "A?" not known.
+-- Reading habits came after the first _v3 tables, so create the table here if it is missing.
+CREATE TABLE IF NOT EXISTS ie_mock.reader_habits_v3 (
+  reader_id text NOT NULL REFERENCES ie_mock.readers_v3 ON DELETE CASCADE,
+  tag text NOT NULL,
+  shown double precision NOT NULL DEFAULT 0 CHECK (shown >= 0),
+  opened double precision NOT NULL DEFAULT 0 CHECK (opened >= 0),
+  counted_month date NOT NULL DEFAULT date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')::date,
+  enabled boolean NOT NULL DEFAULT true,
+  PRIMARY KEY (reader_id, tag));
+ALTER TABLE ie_mock.reader_habits_v3 ENABLE ROW LEVEL SECURITY;
+
 INSERT INTO ie_mock.readers_v3 (reader_id,channel,reading_level,briefing_minutes,briefing_local_time)
 VALUES ('demo-web','web','standard',5,'08:00');
 

@@ -7,6 +7,8 @@ from math import ceil
 from typing import Literal
 
 MAX_CANDIDATES = 50
+# Chosen topics add 1 point. A reading habit only settles near ties, so briefings are not tuned to clicks.
+HABIT_POINTS = 0.1
 Mode = Literal["discover", "briefing"]
 
 
@@ -18,6 +20,7 @@ class Reader:
     last_visit_at: datetime | None
     followed_stories: dict[str, datetime | None] = field(default_factory=dict)
     preferred_sections: frozenset[str] = frozenset()
+    habit_tags: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,7 @@ class RankedCard:
     estimated_seconds: int
     followed_update: bool = False
     reserved_follow_slot: bool = False
+    reading_habit: bool = False
 
     @property
     def base_score(self):
@@ -48,7 +52,7 @@ class RankedCard:
 
     @property
     def score(self):
-        return self.base_score + self.matching_interest
+        return self.base_score + self.matching_interest + HABIT_POINTS * self.reading_habit
 
 
 def _is_unread_update(article, reader):
@@ -115,6 +119,8 @@ def rank_cards(
                                or bool(reader.preferred_tags.intersection(article.tags))),
             estimated_seconds=estimated_seconds,
             followed_update=_is_unread_update(article, reader),
+            # Once per article, however many of its tags are habits.
+            reading_habit=bool(reader.habit_tags.intersection(article.tags)),
         ))
     if not cards:
         return []

@@ -147,9 +147,28 @@ def reports_for_model(articles, passages, *, summaries=False):
 def story_for_article(dsn, article_slug):
     with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=10) as conn:
         return conn.execute("""
-            SELECT s.slug, s.title FROM ie_mock.articles_v3 a JOIN ie_mock.stories_v3 s ON s.slug=a.story_slug
+            SELECT s.slug, s.title, a.slug AS article_slug, a.archive_headline AS article_headline
+            FROM ie_mock.articles_v3 a JOIN ie_mock.stories_v3 s ON s.slug=a.story_slug
             WHERE a.slug=%s AND coalesce(a.revised_at,a.published_at) <= now()
         """, (article_slug,)).fetchone()
+
+
+def whole_article(dsn, slug, level):
+    """One article with every passage in order, in the shape of a search result."""
+    with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=10) as conn:
+        article = conn.execute("""
+            SELECT c.slug, c.story_slug, c.story_title, c.archive_headline AS headline, c.published_at, c.revised_at,
+                   c.event_on, c.role, c.summaries ->> %s AS summary, c.questions
+            FROM ie_mock.cards_v3 c WHERE c.slug=%s AND coalesce(c.revised_at,c.published_at) <= now()
+        """, (level, slug)).fetchone()
+        if article is None:
+            return None
+        passages = conn.execute(f"""
+            SELECT {_PASSAGE_FIELDS} FROM ie_mock.archive_passages_v3 p JOIN ie_mock.articles_v3 a ON a.slug=p.article_slug
+            WHERE p.article_slug=%s AND p.source_public_at <= now() ORDER BY p.position
+        """, (slug,)).fetchall()
+    questions = [q["question"] for q in article.pop("questions") or []]
+    return {"articles": [article], "passages": passages, "questions": questions}
 
 
 def read_article(dsn, slug, level):

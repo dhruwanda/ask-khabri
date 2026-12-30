@@ -113,6 +113,7 @@ def load_feed(
     previous_visit: datetime | None = None,
     preferred_tags: frozenset[str] | None = None,
     preferred_topics: list[str] | None = None,
+    habit_tags: frozenset[str] = frozenset(),
     reading_level: str | None = None,
     followed_stories: dict[str, datetime | None] | None = None,
     include_catalogue: bool = False,
@@ -138,7 +139,8 @@ def load_feed(
                     profile["briefing_minutes"], previous_visit or profile["last_visit_at"],
                     followed_stories,
                     # Sections share the names of the broad topics, so an Economy article matches Economy.
-                    frozenset((profile["topics"] if preferred_tags is None else preferred_topics) or ()))
+                    frozenset((profile["topics"] if preferred_tags is None else preferred_topics) or ()),
+                    habit_tags)
     rows_by_slug = {row["slug"]: row for row in rows}
     articles = [
         Article(row["slug"], row["story_slug"], row["section"], row["published_at"],
@@ -177,6 +179,7 @@ def load_feed(
                 "editorial_priority": article.editorial_priority,
                 "recency_points": result.recency_points,
                 "matching_interest": result.matching_interest,
+                "reading_habit": result.reading_habit,
                 "followed_update": result.followed_update,
                 "reserved_follow_slot": result.reserved_follow_slot,
                 "inclusion_reason": ("New update on a story you follow" if result.followed_update else None),

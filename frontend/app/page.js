@@ -15,6 +15,25 @@ const localKey = 'ask-khabri-preview-v1';
 const briefingPresets = [5, 10, 15];
 const updateCheckMs = 60_000;
 
+// Count each briefing article once a day. The list stays in this browser and starts again the next day.
+function countOnce(username, kind, slugs) {
+  const key = `ask-khabri-counted-${username}`;
+  const day = new Date().toDateString();
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(key) || '{}');
+    const counted = saved.day === day ? saved : { day, shown: [], opened: [] };
+    const fresh = slugs.filter((slug) => !counted[kind].includes(slug)
+      && (kind === 'shown' || counted.shown.includes(slug)));
+    if (fresh.length) {
+      counted[kind].push(...fresh);
+      window.localStorage.setItem(key, JSON.stringify(counted));
+    }
+    return fresh;
+  } catch {
+    return [];
+  }
+}
+
 // A quiet check for new reports should not redraw the page when nothing has changed.
 function sameEdition(first, second) {
   const content = (edition) => JSON.stringify({ ...edition, generated_at: null });
@@ -391,6 +410,7 @@ function NewsApp({ profile, leave, signup }) {
       }
     }
     go('article', { id, article, update, evidence, previous: screen });
+    countHabit('opened', [id]);
     if (article && ['update', 'correction'].includes(article.role) && Object.hasOwn(following, article.story_slug)) {
       const seen = Math.max(Date.parse(article.published_at), Date.parse(following[article.story_slug]) || 0);
       if (!following[article.story_slug] || seen > Date.parse(following[article.story_slug])) {
@@ -405,6 +425,27 @@ function NewsApp({ profile, leave, signup }) {
     // Keep this list on screen, because moving the reading dates can reorder the next edition.
     go('brief', { cards: brief });
     markSeen(brief.filter((card) => card.ranking?.followed_update));
+    countHabit('shown', brief.map((card) => card.slug));
+  }
+
+  // Counts per topic help settle near ties. A failed count must never interrupt reading.
+  function countHabit(kind, slugs) {
+    if (guest || !edition?.habits?.enabled) return;
+    const fresh = countOnce(profile.username, kind, slugs);
+    if (fresh.length) api('habits', { method: 'POST', body: { [kind]: fresh }, username: profile.username }).catch(() => {});
+  }
+
+  async function switchHabits() {
+    setSaving(true);
+    setActionError('');
+    try {
+      await api('habits', { method: 'POST', body: { enabled: !edition.habits.enabled }, username: profile.username });
+      setEdition(await api('archive', { method: 'POST', body: { personal: true }, username: profile.username }));
+    } catch (error) {
+      await handleActionError(error);
+    } finally {
+      setSaving(false);
+    }
   }
 
   function markSeen(updates) {
@@ -655,6 +696,15 @@ function NewsApp({ profile, leave, signup }) {
                     {topicNames.map((topic) => <li key={topic} className="chip">{topic}</li>)}
                   </ul> : <p>No topics selected.</p>}
                 </div>
+                {edition?.habits && <div className="profile-habits">
+                  <h2>Reading habits</h2>
+                  <p>{!edition.habits.enabled ? 'Off. Your briefing ignores which articles you open.'
+                    : edition.habits.names.length ? `You often open: ${edition.habits.names.join(', ')}. Khabri uses this only to choose between articles that are otherwise almost equal.`
+                      : 'Khabri has not noticed a habit yet. It starts after you open about 10 articles from your briefings.'}</p>
+                  <button className="compact-action" type="button" onClick={switchHabits} disabled={saving}>
+                    {edition.habits.enabled ? 'Turn off' : 'Turn on'}
+                  </button>
+                </div>}
                 {actionError && <p className="action-error" role="alert">{actionError}</p>}
               </section>
             )}
