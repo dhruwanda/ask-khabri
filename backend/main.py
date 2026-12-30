@@ -1,5 +1,6 @@
 """Profiles and briefings for the ask Khabri demo archive."""
 
+from base64 import b64decode
 from hashlib import sha256
 from secrets import token_urlsafe
 from os import getenv
@@ -9,7 +10,7 @@ from urllib.parse import quote
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 import psycopg
 
 from accounts import (
@@ -194,7 +195,28 @@ def preview():
 
 
 class CheckRequest(ClaimRequest):
+    text: str = Field("", max_length=3200)
+    # The app shrinks a picture before sending it. Vercel accepts at most 4.5 MB for the whole request.
+    image: str | None = Field(default=None, max_length=4_000_000)
     guest: bool = False
+
+    @field_validator("image")
+    @classmethod
+    def real_picture(cls, image):
+        if image is None:
+            return None
+        kind, _, data = image.partition(";base64,")
+        start = {"data:image/jpeg": b"\xff\xd8\xff", "data:image/png": b"\x89PNG", "data:image/webp": b"RIFF"}.get(kind)
+        # b64decode raises a ValueError for anything that is not base64.
+        if not start or not b64decode(data, validate=True).startswith(start):
+            raise ValueError("Not a supported picture.")
+        return image
+
+    @model_validator(mode="after")
+    def something_to_check(self):
+        if not self.text.strip() and not self.image:
+            raise ValueError("Send text, a link or a picture.")
+        return self
 
 
 def request_reader(request, local):
@@ -243,7 +265,7 @@ def check(claim: CheckRequest, request: Request, response: Response):
     run = ModelRun(scope=sha256(key.encode()).hexdigest())
     try:
         with run.tool("check_claim"):
-            result = check_claim(reader, claim, run)
+            result = check_claim(reader, claim, run, claim.image)
     finally:
         trace = run.finish()
     return {**result, "trace": trace}

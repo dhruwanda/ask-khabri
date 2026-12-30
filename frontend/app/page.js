@@ -2,10 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, ArrowRight, ArrowUp, Bookmark, Bot, ChevronDown, CircleCheck,
+  ArrowLeft, ArrowRight, ArrowUp, Bookmark, Bot, ChevronDown, CircleCheck, ImagePlus,
   Plus, ShieldCheck, SlidersHorizontal, UserRound, X,
 } from 'lucide-react';
-import { currentLevel, defaultPreferences, readingParagraphs } from './news';
+import { currentLevel, defaultPreferences, readingParagraphs, smallerImage } from './news';
 import { api, Session } from './session';
 import { CitedReply, Evidence, reportDate, reportDay, sourceNumbers, ToolResult, ToolTrace } from './agent-results';
 
@@ -275,6 +275,8 @@ function NewsApp({ profile, leave, signup }) {
     pendingCheck.current?.abort();
   }, []);
   const [check, setCheck] = useState(null);
+  const [claimImage, setClaimImage] = useState(null);
+  const [imageProblem, setImageProblem] = useState('');
   const [changes, setChanges] = useState(null);
   const region = useRef(null);
 
@@ -544,16 +546,34 @@ function NewsApp({ profile, leave, signup }) {
     }
   }
 
+  async function addClaimImage(file) {
+    if (!file) return;
+    setImageProblem('');
+    try {
+      setClaimImage(await smallerImage(file));
+    } catch {
+      setImageProblem('That picture could not be opened. Try a PNG or JPEG, or take a screenshot of it.');
+    }
+  }
+
+  function pasteClaim(event) {
+    const file = [...event.clipboardData.files].find(item => item.type.startsWith('image/'));
+    // Copying from a document can carry both words and a picture of them. Keep the words.
+    if (!file || event.clipboardData.getData('text/plain')) return;
+    event.preventDefault();
+    addClaimImage(file);
+  }
+
   async function submitClaim(event) {
     event.preventDefault();
-    if (!claim.trim() || pendingCheck.current) return;
+    if ((!claim.trim() && !claimImage) || pendingCheck.current) return;
     const controller = new AbortController();
     pendingCheck.current = controller;
     setCheckBusy(true);
     setCheck(null);
     try {
       setCheck(await api('check-claim', { method: 'POST', signal: controller.signal,
-        username: guest ? undefined : profile.username, body: { text: claim.trim(), guest } }));
+        username: guest ? undefined : profile.username, body: { text: claim.trim(), image: claimImage, guest } }));
     } catch (error) {
       if (error.name !== 'AbortError') {
         setCheck({ text: error.message });
@@ -616,7 +636,7 @@ function NewsApp({ profile, leave, signup }) {
       <section className="app-frame" aria-label="ask Khabri">
         <header className="app-header">
           <button className="wordmark" aria-label="ask Khabri home" onClick={openChat}><em>ask</em> Khabri</button>
-          <button className="claim-button" onClick={() => { setCheck(null); go('check', { previous: screen }); }}>
+          <button className="claim-button" onClick={() => { setCheck(null); setClaimImage(null); setImageProblem(''); go('check', { previous: screen }); }}>
             <ShieldCheck size={16} strokeWidth={1.9} /> Check a claim
           </button>
         </header>
@@ -770,15 +790,29 @@ function NewsApp({ profile, leave, signup }) {
             {screen.view === 'check' && <>
               <button className="text-button back" onClick={() => setScreen(screen.previous)}><ArrowLeft size={16} /> Back</button>
               <h1>Check a claim</h1>
-              <p className="intro-copy">Bring something you’ve seen and compare it with the available reporting.</p>
+              <p className="intro-copy">Bring a message, link or picture you’ve seen and compare it with the available reporting.</p>
               <form className="check-form" onSubmit={submitClaim}>
-                <label className="sr-only" htmlFor="claim">Claim or link</label>
+                <label className="sr-only" htmlFor="claim">Claim or link, or paste a picture</label>
                 <textarea id="claim" maxLength={3200} value={claim} onChange={(event) => setClaim(event.target.value)}
-                  placeholder="Paste a claim, excerpt or transcript…" rows={4} />
-                <small>Paste up to three claims. For a screenshot or social post, include the relevant words.</small>
-                <button className="primary" type="submit" disabled={checkBusy || !claim.trim()}>
-                  {checkBusy ? 'Checking the reporting…' : 'Check against sample archive'}
-                </button>
+                  onPaste={pasteClaim} placeholder="Paste a claim, a link or a picture…" rows={4} />
+                {claimImage && <div className="claim-image">
+                  <img src={claimImage} alt="The picture to check" />
+                  <button className="text-button" type="button" onClick={() => setClaimImage(null)} disabled={checkBusy}>
+                    <X size={14} aria-hidden="true" /> Remove picture
+                  </button>
+                </div>}
+                {imageProblem && <p className="action-error" role="alert">{imageProblem}</p>}
+                <small>Up to three claims at a time. With a picture or link, you can add what you want checked.</small>
+                <div className="check-actions">
+                  <button className="primary" type="submit" disabled={checkBusy || (!claim.trim() && !claimImage)}>
+                    {checkBusy ? 'Checking the reporting…' : 'Check against sample archive'}
+                  </button>
+                  <label className="outline upload">
+                    <ImagePlus size={15} aria-hidden="true" /> {claimImage ? 'Change picture' : 'Add picture'}
+                    <input type="file" accept="image/png,image/jpeg,image/webp" disabled={checkBusy} aria-label="Add a picture"
+                      onChange={(event) => { addClaimImage(event.target.files[0]); event.target.value = ''; }} />
+                  </label>
+                </div>
               </form>
               {check && <section className="check-result" aria-live="polite">
                 <ToolResult result={check} onOpen={openStory} onEvidence={openEvidence} />
