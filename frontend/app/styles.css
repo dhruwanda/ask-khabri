@@ -113,7 +113,8 @@ h1.article-headline { font-size: clamp(16px, 3vw, 18px); line-height: 1.28; lett
 .article-list { margin-top: 8px; }
 .caught-up { display: flex; gap: 6px; align-items: center; margin: 13px 0 4px; color: var(--muted); }
 .back { margin-bottom: 7px; }
-.article-body { font: 400 15px/1.6 var(--ui-font); max-width: 62ch; margin-bottom: 10px; white-space: pre-line; }
+.article-body { font: 400 13px/1.65 var(--ui-font); max-width: 80ch; margin: 12px 0 10px; }
+.article-body p + p { margin-top: 12px; }
 .article-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 22px; }
 .questions-title { font-size: 16px; margin-bottom: 8px; }
 details { border-top: 1px solid var(--line); padding: 11px 0; }
@@ -123,6 +124,9 @@ details[open] summary svg { transform: rotate(180deg); }
 details p { color: var(--muted); padding-top: 7px; }
 .follow-item { border-top: 1px solid var(--line); padding: 14px 0; }
 .follow-item p { color: var(--muted); padding: 5px 0 10px; }
+.older-updates { margin-top: 8px; }
+.older-updates svg { transition: transform .15s; }
+.older-updates[aria-expanded="true"] svg { transform: rotate(180deg); }
 .setup { padding: 15px 19px 16px; border-radius: 9px; background: #fbf8f2; border: 1px solid #eaded1; }
 .setup h1 { margin: 0 0 6px; }
 .setup .intro-copy { max-width: none; }
@@ -195,7 +199,9 @@ details p { color: var(--muted); padding-top: 7px; }
 .profile-actions { gap: 4px; margin-left: auto; }
 .profile-actions .compact-action { padding-inline: 5px; }
 .profile-topics { margin-top: 9px; color: var(--muted); font-size: 12px; }
-.profile-topics h2 { font: 500 12px/1.3 var(--ui-font); letter-spacing: normal; }
+.profile-habits { margin-top: 18px; color: var(--muted); font-size: 12px; }
+.profile-habits p { margin: 6px 0 10px; }
+.profile-habits h2, .profile-topics h2 { font: 500 12px/1.3 var(--ui-font); letter-spacing: normal; }
 .topic-list { display: flex; gap: 5px; flex-wrap: wrap; padding: 0; margin: 0; list-style: none; }
 .action-error { margin-top: 9px; color: var(--accent); font-size: 13px; }
 .messages { margin-top: 13px; }
@@ -209,6 +215,9 @@ details p { color: var(--muted); padding-top: 7px; }
 .citation:hover, .citation:focus-visible { text-decoration: underline; }
 .check-form { display: grid; justify-items: start; gap: 10px; margin-top: 16px; }
 .check-form textarea { resize: vertical; width: 100%; border: 1px solid #ded4c7; border-radius: 8px; background: #fff; padding: 10px; }
+.check-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.claim-image { display: flex; align-items: center; gap: 10px; }
+.claim-image img { max-width: 160px; max-height: 120px; border: 1px solid var(--line); border-radius: 6px; }
 .upload { cursor: pointer; position: relative; }
 .upload input { position: absolute; opacity: 0; inset: 0; width: 100%; cursor: pointer; }
 .upload:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
@@ -262,10 +271,17 @@ details p { color: var(--muted); padding-top: 7px; }
 .tool-result small, .sources small, .result-story small, .cited-passage small { display: block; font-size: .77rem; }
 .tool-result p, .sources p { margin: .4rem 0; white-space: pre-line; }
 .result-story, .finding, .cited-passage { margin: .75rem 0; }
-.result-story .text-button, .source-link { text-align: left; }
-.source-link { display: block; margin: .5rem 0; }
+.result-story .text-button { text-align: left; }
+.source-link { display: inline-flex; vertical-align: -2px; padding: 2px 4px; border: 0; background: none; color: var(--accent); }
+.source-link:hover { color: #6d231c; }
+.source-date { white-space: nowrap; }
+.source-list { margin: .5rem 0 0; padding: 0; list-style: none; display: grid; gap: .4rem; }
+.finding a { color: var(--accent); }
+.finding + .finding { border-top: 1px solid var(--line); padding-top: .6rem; }
+.check-result .finding p { margin: 0 0 .6rem; color: var(--ink); }
 .sources { margin-top: .6rem; font-size: .85rem; }
 .sources summary { cursor: pointer; }
 .cited-passage { padding: .8rem 1rem; border-left: 3px solid currentColor; }
-.cited-passage h2, .finding h3 { font-size: 1rem; }
-.cited-passage blockquote { margin: .5rem 0; }
+.cited-passage blockquote { margin: 0 0 .4rem; font-style: italic; }
+.evidence { margin: .5rem 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
+.evidence li { margin: .25rem 0; }
