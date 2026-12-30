@@ -15,6 +15,7 @@
     { "source": "/api/session", "destination": { "service": "backend" } },
     { "source": "/api/profile", "destination": { "service": "backend" } },
     { "source": "/api/follows", "destination": { "service": "backend" } },
+    { "source": "/api/habits", "destination": { "service": "backend" } },
     { "source": "/(.*)", "destination": { "service": "frontend" } }
   ]
 }
