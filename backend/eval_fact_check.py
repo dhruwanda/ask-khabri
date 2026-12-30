@@ -90,8 +90,10 @@ def write_results(results, tokens, path):
         for cell in row:
             cell.alignment = Alignment(wrap_text=True, vertical="top")
     done = [s for scores in results if scores for s in scores]
-    rows = [(label, f"{sum(s[key] for s in done)} of {len(done)}") for label, key in
+    total = sum(len(parts) for _, _, parts in CASES)  # A claim that got no answer counts as not right.
+    rows = [(label, f"{sum(s[key] for s in done)} of {total}") for label, key in
             (("Verdict right", "right"), ("Right report cited", "cited"), ("Confident but wrong", "confident_wrong"))]
+    rows.append(("No answer", f"{total - len(done)} of {total}"))
     facts = [("Reports up to", AS_OF.strftime("%d %B %Y")), ("Reasoning model", settings_for("reasoning").model)]
     facts += [(f"Tokens, {model}", count) for model, count in tokens.items()]
     write_summary(book["Summary"], facts, ["Measure", "Facts checked"], rows)

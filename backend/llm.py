@@ -1,6 +1,7 @@
 """All model calls, model choices and generation settings live here."""
 
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from hashlib import sha256
@@ -39,6 +40,8 @@ MAX_MODEL_CALLS_WITH_WEB = 6
 WEB_SEARCH = {"type": "web_search", "search_context_size": "low",
               "user_location": {"type": "approximate", "country": "IN"}}
 MAX_TOOL_CALLS = 8
+# An unusable structured answer is asked for once more, unless the request is already this old.
+RETRY_WITHIN_SECONDS = 100
 _CACHE = TTLCache(maxsize=128, ttl=900)
 _CACHE_LOCK = Lock()
 
@@ -157,6 +160,45 @@ def _pages_read(reply):
     return list(dict.fromkeys(page for page in pages if page))
 
 
+def _shorten(text, limit):
+    """Cut at the end of a sentence, or else at a word."""
+    kept = text[:limit]
+    end = max(kept.rfind(mark) for mark in (". ", "? ", "! "))
+    return kept[:end + 1] if end > 0 else kept[:limit - 1].rsplit(" ", 1)[0] + "…"
+
+
+def _validated(schema, args):
+    """The model may write a little too much or add a field. Trim that instead of losing the whole answer."""
+    args = deepcopy(args)
+    for _ in range(3):
+        try:
+            return schema.model_validate(args)
+        except ValidationError as exc:
+            for error in reversed(exc.errors(include_input=False)):
+                *path, last = error["loc"] or (None,)
+                parent = args
+                for step in path:
+                    parent = parent[step]
+                # A shortened claim could mean something else, so a long "text" is asked for again.
+                if error["type"] == "string_too_long" and last != "text":
+                    parent[last] = _shorten(parent[last], error["ctx"]["max_length"])
+                elif error["type"] == "too_long":
+                    parent[last] = parent[last][:error["ctx"]["max_length"]]
+                elif error["type"] == "extra_forbidden":
+                    del parent[last]
+                else:
+                    raise
+    return schema.model_validate(args)
+
+
+def _problem(exc, reply):
+    """What was wrong with an answer, without repeating any of its text."""
+    if isinstance(exc, ValidationError):
+        return "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['type']}" for e in exc.errors(include_input=False)[:3])
+    details = reply.response_metadata.get("incomplete_details") or {}
+    return f"{len(reply.tool_calls)} usable calls instead of 1" + (f", {details['reason']}" if details.get("reason") else "")
+
+
 class ModelRun:
     """One budget for the whole request, including calls made inside check_claim."""
 
@@ -205,15 +247,23 @@ class ModelRun:
                    if web else {"choose": name})
         content = body if image is None else [
             {"type": "text", "text": body}, {"type": "image_url", "image_url": {"url": image, "detail": "high"}}]
-        reply = self.invoke(purpose, [SystemMessage(instruction), HumanMessage(content)],
-                            [WEB_SEARCH, *specs] if web else specs, **options)
-        try:
-            if len(reply.tool_calls) != 1 or reply.tool_calls[0]["name"] != name:
-                raise ValueError()
-            args = reply.tool_calls[0]["args"]
-            result = schema.model_validate(args | {"pages_read": _pages_read(reply)} if web else args)
-        except (ValidationError, ValueError, KeyError, TypeError):
-            raise ModelUnavailable("The model returned an incomplete structured answer. Please try again.") from None
+        note = ""
+        while True:
+            reply = self.invoke(purpose, [SystemMessage(instruction + note), HumanMessage(content)],
+                                [WEB_SEARCH, *specs] if web else specs, **options)
+            try:
+                if len(reply.tool_calls) != 1 or reply.tool_calls[0]["name"] != name:
+                    raise ValueError()
+                args = reply.tool_calls[0]["args"]
+                result = _validated(schema, args | {"pages_read": _pages_read(reply)} if web else args)
+                break
+            except (ValidationError, ValueError, LookupError, TypeError) as exc:
+                problem = _problem(exc, reply)
+                self.calls[-1]["status"] = "unusable answer"
+                logger.warning("Unusable %s answer (%s)", name, problem)
+            if note or web or len(self.calls) >= model_call_limit() or monotonic() - self.started > RETRY_WITHIN_SECONDS:
+                raise ModelUnavailable("The model returned an incomplete structured answer. Please try again.")
+            note = f"\n\nYour last answer could not be used ({problem}). Call {name} exactly once, within its limits."
         with _CACHE_LOCK:
             _CACHE[key] = result.model_dump_json()
         return result

@@ -125,7 +125,7 @@ Three small evaluations are in place. Each writes an Excel workbook, and most qu
 - [Search](backend/eval_search.py): 30 questions with known answers. How often is the right report first, in the top three, or returned at all? It calls no chat model.
 - [Fact check](backend/eval_fact_check.py): 6 claims covering 7 facts. Is the verdict right, does it cite the right report, and is it ever confident but wrong?
 
-All three can be started by hand from GitHub: [Actions, Run an evaluation](https://github.com/dhruwanda/ask-khabri/actions/workflows/run-evaluation.yml). Tool calling runs Search too, so an improvement in one can’t hide a drop in the other. They never run on their own, and results are saved on the `eval-results` branch. Each script also explains how to run it on a computer.
+All three can be started by hand from GitHub: [Actions, Run an evaluation](https://github.com/dhruwanda/ask-khabri/actions/workflows/run-evaluation.yml). Tool calling runs Search too, so an improvement in one can’t hide a drop in the other. They never run on their own, and the latest results are in [eval-results](eval-results). Each script also explains how to run it on a computer.
 
 Still to evaluate: whether briefings respect reading budgets and retain important news, whether memory and story updates behave correctly, and whether simplification preserves attribution and uncertainty. Track latency and model usage alongside task success and the reader's sense of being informed.
 

@@ -244,7 +244,7 @@ def check_claim(reader, request, run, image=None):
             "articles": reports_for_model(articles.values(), passages.values()), "can_search_again": can_refine,
         }
         decision = run.structured("reasoning", Assessment, _COMPARE, evidence)
-        if not can_refine:
+        if not can_refine or len(run.calls) >= model_call_limit():
             break
         next_terms, missing = decision.next_terms, _missing(plan.claims, decision)
         # Today's web cannot show what was known at an earlier date.

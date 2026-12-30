@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -30,7 +31,8 @@ import eval_tool_calling
 import eval_search
 from accounts import SESSION_COOKIE
 from news_agent import _context_signer
-from llm import openai_reasoning, settings_for
+from check_claim import ClaimRequest, check_claim
+from llm import ModelRun, ModelUnavailable, openai_reasoning, settings_for
 from gateway import TestGateway, answer, calls
 from news_feed.ranking import Article, Reader, rank_cards
 from news_search import ArchiveSearch, search_archive
@@ -1238,6 +1240,27 @@ class ReaderAgentTests(unittest.TestCase):
         claim = "An orbital hospital opened on Pluto."
         self.check_with_openai(claim, plan(claim, ["orbital hospital"]), assess("not_covered", "Nothing.", []),
                                as_of="2026-12-09T23:59:59+05:30")
+
+    def test_unusable_claim_answer_is_trimmed_or_asked_for_again(self):
+        def check(*answers):
+            self.gateway.requests.clear()
+            self.gateway.queue = [plan("Zebras fly", ["zebra"]), *answers]
+            return check_claim(SimpleNamespace(dsn=TEST_DB), ClaimRequest(text="Zebras fly"), ModelRun(uuid4().hex))["findings"][0]
+
+        wordy = calls(("Assessment", {"note": "extra", "next_terms": [], "findings": [
+            {"claim_number": 1, "verdict": "not_covered", "explanation": "No report covers this. " * 40, "citations": []}]}))
+        good = assess("not_covered", "No report covers this.", [])
+        twice = calls(*[("Assessment", {"findings": []})] * 2)
+        with self.assertNoLogs("uvicorn.error.khabri.agent", "WARNING"):
+            self.assertEqual(check(wordy)["verdict"], "not_covered")
+        self.assertEqual(len(self.gateway.requests), 2)
+        for bad in (answer("Not a tool call"), twice, assess("maybe", "Unsure.", [])):
+            with self.assertLogs("uvicorn.error.khabri.agent", "WARNING"):
+                self.assertEqual(check(bad, good)["verdict"], "not_covered")
+            self.assertIn("could not be used", str(self.gateway.requests[-1]))
+        with self.assertLogs("uvicorn.error.khabri.agent", "WARNING"), self.assertRaises(ModelUnavailable):
+            check(twice, twice)
+        self.assertEqual(len(self.gateway.requests), 3)
 
     def test_claim_evaluation_runs_the_real_check(self):
         for _, text, _ in eval_fact_check.CASES:
