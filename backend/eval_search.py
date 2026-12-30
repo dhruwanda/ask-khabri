@@ -1,7 +1,8 @@
 """Evaluate archive search: does it bring back the right report, and how high up?
 
-Local setup: py -m pip install -r backend/requirements.txt openpyxl python-dotenv tzdata
-Fill in the database settings in backend/.env.local, then run: py backend/eval_search.py
+Local setup (Python 3.10 or later): python3 -m pip install -r backend/requirements.txt openpyxl python-dotenv tzdata
+Fill in the database settings in backend/.env.local, then run: python3 backend/eval_search.py
+On Windows, type py instead of python3.
 It calls no chat model and costs nothing. Search by meaning uses Supabase's built-in model, and if that is
 unavailable a warning says that the run measured words alone. It only reads the database.
 

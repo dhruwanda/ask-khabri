@@ -1,7 +1,8 @@
 """Evaluate claim checks: the verdict, the report it rests on, and wrong answers given with confidence.
 
-Local setup: py -m pip install -r backend/requirements.txt openpyxl python-dotenv tzdata
-Fill in the database, key and all three model settings in backend/.env.local, then run: py backend/eval_claims.py
+Local setup (Python 3.10 or later): python3 -m pip install -r backend/requirements.txt openpyxl python-dotenv tzdata
+Fill in the database, key and all three model settings in backend/.env.local, then run: python3 backend/eval_claims.py
+On Windows, type py instead of python3. Or press Run in GitHub: Actions, "Run an evaluation".
 Six claims make about 15 paid model requests. The reasoning model is the costly one.
 
 The date is fixed, so later reports do not change the right verdict. A fixed date also means no web search.
