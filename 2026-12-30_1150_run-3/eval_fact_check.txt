@@ -1,0 +1,11 @@
+Claim 1 of 6
+Claim 2 of 6
+Claim 3 of 6
+The model returned an incomplete structured answer. Please try again.
+Claim 4 of 6
+Claim 5 of 6
+Claim 6 of 6
+Verdict right: 6 of 6
+Right report cited: 6 of 6
+Confident but wrong: 0 of 6
+Saved /home/runner/work/ask-khabri/ask-khabri/backend/eval_results/fact-check_2026-12-30_1150.xlsx
