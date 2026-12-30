@@ -9,8 +9,8 @@ on:
         description: Which evaluation?
         type: choice
         options:
-          - Right decision (about 3 US cents)
-          - Claims (about 30 US cents)
+          - Tool calling
+          - Fact check
 
 permissions:
   contents: write  # Only the last step uses this, to save results on the eval-results branch.
@@ -50,15 +50,15 @@ jobs:
           KHABRI_LLM_API_KEY=$(printf %s "$OPENAI_API_KEY" | tr -d '[:space:]')
           export KHABRI_LLM_API_KEY
           case "$EVALUATION" in
-            Claims*)
+            "Fact check")
               needs SUPABASE_POOLER_URI
               needs SUPABASE_DB_PASSWORD
               # The password also appears in the connection address in an encoded form. Hide that too.
               python -c 'import os, urllib.parse as u; print("::add-mask::" + u.quote(os.environ["SUPABASE_DB_PASSWORD"], safe=""))'
-              script=eval_claims ;;
-            *)
+              script=eval_fact_check ;;
+            "Tool calling")
               unset SUPABASE_POOLER_URI SUPABASE_DB_PASSWORD
-              script=eval_routing ;;
+              script=eval_tool_calling ;;
           esac
           mkdir -p backend/eval_results
           python -u "backend/$script.py" 2>&1 | tee "backend/eval_results/$script.txt"

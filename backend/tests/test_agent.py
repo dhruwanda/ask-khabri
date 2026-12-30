@@ -25,8 +25,8 @@ import psycopg
 import claim_link
 from claim_link import BLOCKED, LinkProblem
 from main import app
-import eval_claims
-import eval_routing
+import eval_fact_check
+import eval_tool_calling
 import eval_search
 from accounts import SESSION_COOKIE
 from news_agent import _context_signer
@@ -66,26 +66,26 @@ class ModelSettingsTests(unittest.TestCase):
 
 
 class EvaluationTests(unittest.TestCase):
-    def test_routing_run_scores_consistency_and_resumes(self):
+    def test_tool_calling_run_scores_consistency_and_resumes(self):
         gateway = TestGateway()
         self.addCleanup(gateway.close)
 
         def correct(case):
             _, expected, _, details = case
-            return answer(expected) if expected in eval_routing.NO_TOOL else calls((expected, details))
+            return answer(expected) if expected in eval_tool_calling.NO_TOOL else calls((expected, details))
 
         # The first message goes wrong once, by asking for the wrong number of stories.
-        right = [correct(case) for case in eval_routing.CASES]
+        right = [correct(case) for case in eval_tool_calling.CASES]
         gateway.queue = [calls(("get_briefing", {"story_count": 3})), *right[1:], *right]
-        with TemporaryDirectory() as folder, patch.object(eval_routing, "RESULTS", Path(folder)), patch.dict(
+        with TemporaryDirectory() as folder, patch.object(eval_tool_calling, "RESULTS", Path(folder)), patch.dict(
                 os.environ, {"KHABRI_LLM_BASE_URL": gateway.url, "KHABRI_LLM_API_KEY": "test",
                              "KHABRI_CHAT_MODEL": "gpt-6-luna"}, clear=True), patch("builtins.print"):
             with self.assertRaises(SystemExit):
-                eval_routing.main()  # The endpoint stops answering before the third round.
+                eval_tool_calling.main()  # The endpoint stops answering before the third round.
             gateway.queue = right
-            eval_routing.main()
+            eval_tool_calling.main()
             [path] = Path(folder).iterdir()
-            rows, answered = eval_routing.summary(eval_routing.load_workbook(path)["Answers"])
+            rows, answered = eval_tool_calling.summary(eval_tool_calling.load_workbook(path)["Answers"])
         self.assertEqual(answered, 60)
         self.assertEqual(rows[0], ("All messages", 20, 59 / 60, 19 / 20))
         self.assertIn('"subjects":["Air quality"', gateway.requests[0]["input"][1]["content"])
@@ -94,12 +94,12 @@ class EvaluationTests(unittest.TestCase):
         def finding(text, verdict, *slugs):
             return {"text": text, "verdict": verdict, "explanation": "", "citations": [s + "#1" for s in slugs]}
 
-        elephants, solar = eval_claims.CASES[0][2][0], eval_claims.CASES[4][2]
-        old = eval_claims.score(elephants, [finding("Elephants moved", "supported", "karnataka-56-elephants-bhadra-opposition")])
+        elephants, solar = eval_fact_check.CASES[0][2][0], eval_fact_check.CASES[4][2]
+        old = eval_fact_check.score(elephants, [finding("Elephants moved", "supported", "karnataka-56-elephants-bhadra-opposition")])
         self.assertEqual((old["right"], old["cited"], old["confident_wrong"]), (False, False, True))
         findings = [finding("Applications are paused", "supported", "pm-surya-ghar-rooftop-solar-applications-paused"),
                     finding("They open on January 4", "unresolved", "pm-surya-ghar-applications-reopen-january-4")]
-        self.assertEqual([eval_claims.score(part, findings)["right"] for part in solar], [True, False])
+        self.assertEqual([eval_fact_check.score(part, findings)["right"] for part in solar], [True, False])
 
     def test_search_places(self):
         self.assertEqual(eval_search.place(["b", "c"], ["a", "c", "b"]), 2)
@@ -1237,11 +1237,11 @@ class ReaderAgentTests(unittest.TestCase):
                                as_of="2026-12-09T23:59:59+05:30")
 
     def test_claim_evaluation_runs_the_real_check(self):
-        for _, text, _ in eval_claims.CASES:
+        for _, text, _ in eval_fact_check.CASES:
             self.gateway.queue += [plan(text, ["zebra"]), assess("not_covered", "No report covers this.", [])]
         with patch("builtins.print"), TemporaryDirectory() as folder:
-            results, tokens = eval_claims.check_all(TEST_DB)
-            rows = dict(eval_claims.write_results(results, tokens, Path(folder) / "claims.xlsx"))
+            results, tokens = eval_fact_check.check_all(TEST_DB)
+            rows = dict(eval_fact_check.write_results(results, tokens, Path(folder) / "claims.xlsx"))
         self.assertFalse(self.gateway.queue)
         self.assertEqual(rows["Verdict right"], "1 of 7")  # Only the claim that the archive really lacks.
         self.assertEqual(rows["Confident but wrong"], "0 of 7")

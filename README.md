@@ -121,9 +121,9 @@ The [Twilio webhook](backend/whatsapp.py) reuses the same news functions and arc
 
 Three small evaluations are in place. Each writes an Excel workbook, and most questions check more than one thing, to keep model costs low:
 
-- [Right decision](backend/eval_routing.py): 20 messages, each asked three times. Does Khabri pick the right action with the right details, ask when a message is unclear, and turn down unrelated work? Scored on average and on getting it right every time.
+- [Tool calling](backend/eval_tool_calling.py): 20 messages, each asked three times. Does Khabri pick the right action with the right details, ask when a message is unclear, and turn down unrelated work? Scored on average and on getting it right every time.
 - [Search](backend/eval_search.py): 30 questions with known answers. How often is the right report first, in the top three, or returned at all? It calls no chat model.
-- [Claims](backend/eval_claims.py): 6 claims covering 7 facts. Is the verdict right, does it cite the right report, and is it ever confident but wrong?
+- [Fact check](backend/eval_fact_check.py): 6 claims covering 7 facts. Is the verdict right, does it cite the right report, and is it ever confident but wrong?
 
 The two that call a paid model can be started by hand from GitHub: [Actions, Run an evaluation](https://github.com/dhruwanda/ask-khabri/actions/workflows/run-evaluation.yml). They never run on their own, and results are saved on the `eval-results` branch. Each script also explains how to run it on a computer.
 

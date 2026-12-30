@@ -1,7 +1,7 @@
-"""Evaluate Khabri's first decision: which tool it picks with which details, and when it should pick none.
+"""Tool calling evaluation. Khabri's first decision: which tool it picks with which details, and when it should pick none.
 
 Local setup (Python 3.10 or later): python3 -m pip install -r backend/requirements.txt openpyxl python-dotenv tzdata
-Fill in the address, key and chat model in backend/.env.local, then run: python3 backend/eval_routing.py
+Fill in the address, key and chat model in backend/.env.local, then run: python3 backend/eval_tool_calling.py
 On Windows, type py instead of python3. Or press Run in GitHub: Actions, "Run an evaluation".
 There are few messages, and most check more than one thing. Keep their wording out of the chat prompt.
 Each is asked three times, so a full run makes 60 paid chat requests.
@@ -206,7 +206,7 @@ def main():
     model = settings_for("chat").model
     version = sha256(as_json([_INSTRUCTIONS, SPECS, CASES, TOPICS.topics, TOPICS.subjects]).encode()).hexdigest()[:8]
     RESULTS.mkdir(exist_ok=True)
-    path = RESULTS / f"routing_{re.sub(r'[^a-zA-Z0-9.-]+', '-', model)}_{version}.xlsx"
+    path = RESULTS / f"tool-calling_{re.sub(r'[^a-zA-Z0-9.-]+', '-', model)}_{version}.xlsx"
     book = results_book(path)
     sheet = book["Answers"]
     # Groq's free limits need a pause between requests.
